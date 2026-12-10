@@ -10,7 +10,9 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import pj64  # noqa: E402
 import recomp  # noqa: E402
 import recomp_data as r  # noqa: E402
-from test_recomp_data import block  # noqa: E402
+from test_recomp_data import (  # noqa: E402
+    BK4_SAMPLE_HC, BK4_SAMPLE_JIGGY, block, build_table_hook_ram, swapped,
+)
 
 RAM = 0x20000000
 BLOCK_AT = r.BLOCK_ADDR - r.KSEG0
@@ -251,3 +253,38 @@ def test_search_once_per_second(monkeypatch, tmp_path):
     reader = pj64.Pj64Reader()
     assert not reader.attach() and not reader.attach()
     assert calls == ["project64.exe"] and game.k32.closed == 1
+
+
+def test_bk4_hook_mapping_and_late_install(monkeypatch, tmp_path):
+    """起動直後はバニラ、後から BK4 フックが入った場合も自動で検知して正しいステージへ加算する。"""
+    game = Game(monkeypatch, tmp_path)
+    ram_n64 = bytearray(0x800000)
+    struct.pack_into(">2I", ram_n64, r.ADDR_JIGGY_LEVEL_TOTAL - r.KSEG0, *r.VANILLA_PROLOGUE)
+    struct.pack_into(">2I", ram_n64, r.ADDR_HC_LEVEL_TOTAL - r.KSEG0, *r.VANILLA_PROLOGUE)
+    ram_host = bytearray(swapped(bytes(ram_n64)))
+    game.blocks = [block(level=4, jiggy_ids=(85, 21), honeycomb_ids=(5, 7))]
+    orig_read = game.read
+
+    def read_with_ram(handle, addr, n):
+        off = addr - RAM
+        if off == r.SIG_OFFSET or off == r.RAM_SIZE_ADDR - r.KSEG0 or off == BLOCK_AT:
+            return orig_read(handle, addr, n)
+        if 0 <= off and off + n <= len(ram_host):
+            return bytes(ram_host[off:off + n])
+        return bytes(n)
+
+    monkeypatch.setattr(recomp, "_read", read_with_ram)
+    reader = pj64.Pj64Reader()
+    assert reader.attach()
+    reader.read_state()
+    before = reader.read_state()
+    assert before.levels[4].jiggy_count == 0 and before.levels[9].jiggy_count == 1  # フック前はバニラ式
+
+    # ゲームが BK4 のフックをインストール
+    hooked = swapped(bytes(build_table_hook_ram(BK4_SAMPLE_JIGGY, BK4_SAMPLE_HC)))
+    ram_host[:] = hooked
+    reader.read_state()  # 1 回目はフィルタ待ち
+    after = reader.read_state()
+    assert after.levels[4].jiggy_count == 1 and after.levels[9].jiggy_count == 0
+    assert after.levels[11].jiggy_count == 1 and after.jiggy_total == 2
+    assert after.levels[4].honeycomb_count == 1 and after.levels[6].honeycomb_count == 1

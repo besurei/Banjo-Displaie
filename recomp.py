@@ -150,6 +150,9 @@ class RecompReader:
         self._mods: _JsonValue | None = None
         self._general: _JsonValue | None = None
         self._level = None
+        self._hook_heads: tuple[tuple[int, int], tuple[int, int]] | None = None
+        self._jiggy_map: dict[int, list[int]] | None = None
+        self._honeycomb_map: dict[int, list[int]] | None = None
 
     def close(self):
         if self.handle:
@@ -160,6 +163,7 @@ class RecompReader:
         self.mode = ""
         self._filter.reset()
         self._state = self._mods = self._general = self._level = None
+        self._hook_heads = self._jiggy_map = self._honeycomb_map = None
 
     def _alive(self) -> bool:
         code = w.DWORD()
@@ -217,6 +221,52 @@ class RecompReader:
                 pass
         return names
 
+    def _resolve_one_map(
+        self,
+        pages: dict[int, bytes],
+        entry: int,
+        target_fn: int,
+        max_id: int,
+        ram_size: int,
+    ) -> dict[int, list[int]] | None:
+        while True:
+            try:
+                return rd.resolve_level_map(pages, entry, target_fn, max_id, ram_size=ram_size)
+            except rd.MissingPageError as need:
+                if len(pages) >= rd.HOOK_MAX_PAGES:
+                    return None
+                off = need.page - rd.KSEG0
+                length = min(rd.HOOK_PAGE_SIZE, ram_size - off)
+                if off < 0 or length <= 0:
+                    return None
+                try:
+                    pages[need.page] = self._read_n64(need.page, length)
+                except OSError:
+                    return None
+
+    def _refresh_hooks(self, ram_size: int = 0x800000) -> None:
+        """集計関数（0x803211AC / 0x803213F8）が改造版にフックされていたら、割り当て表を解決する。"""
+        try:
+            span = self._read_n64(rd.HOOK_SPAN_ADDR, rd.HOOK_SPAN_SIZE)
+        except OSError:
+            return
+        heads = rd.hook_heads(span)
+        if heads == self._hook_heads:
+            return
+        self._hook_heads = heads
+        jig_head, hc_head = heads
+        pages: dict[int, bytes] = {}
+        self._jiggy_map = (
+            self._resolve_one_map(pages, rd.ADDR_JIGGY_LEVEL_TOTAL, rd.ADDR_JIGGY_IS_COLLECTED,
+                                  rd.MAX_JIGGY_ID, ram_size)
+            if rd.is_custom_hook(jig_head) else None
+        )
+        self._honeycomb_map = (
+            self._resolve_one_map(pages, rd.ADDR_HC_LEVEL_TOTAL, rd.ADDR_HC_IS_COLLECTED,
+                                  rd.MAX_HONEYCOMB_ID, ram_size)
+            if rd.is_custom_hook(hc_head) else None
+        )
+
     def read_state(self) -> bkdata.GameState | None:
         if not self.handle:
             raise OSError("接続していない")
@@ -228,8 +278,9 @@ class RecompReader:
         except OSError:
             self.close()
             raise
+        self._refresh_hooks()
         ret = rd.retention(extension, self.exe_size, self._general.get())
-        st = rd.decode(block, ret)
+        st = rd.decode(block, ret, jiggy_map=self._jiggy_map, honeycomb_map=self._honeycomb_map)
         entered_menu = False
         if st is not None:
             entered_menu = st.current_level == rd.LEVEL_MENU and self._level != rd.LEVEL_MENU

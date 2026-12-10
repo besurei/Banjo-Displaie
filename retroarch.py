@@ -40,6 +40,7 @@ SIZE_AT = rd.RAM_SIZE_ADDR - rd.KSEG0
 SIG_AT = rd.SIG_OFFSET
 TABLE_AT = rd.ADDR_NAME_TABLE - rd.KSEG0
 BLOCK_AT = rd.BLOCK_ADDR - rd.KSEG0
+HOOK_SPAN_AT = rd.HOOK_SPAN_ADDR - rd.KSEG0
 RECV_MAX = 65535
 
 HINT_NETCMD = "netcmd"  # RetroArch はあるが返事が無い（ネットワークコマンドが無効のことが多い）
@@ -168,13 +169,14 @@ class UdpLink:
 # ------------------------------------------------------------------ 読み取り
 @dataclass
 class _Ask:
-    kind: str          # "status" / "size" / "sig" / "table" / "name" / "block"
+    kind: str          # "status" / "size" / "sig" / "table" / "name" / "hook_span" / "hook_page" / "block"
     command: str
     offset: int = 0
     n: int = 0
     level: int = 0     # kind == "name" のとき
     skip: int = 0      # そろえた開始から、欲しい所までのバイト数
     want: int = 0      # 欲しいバイト数
+    page: int = 0      # kind == "hook_page" のとき（N64 仮想アドレス）
     sent: float = 0.0
     retried: bool = False
 
@@ -215,6 +217,12 @@ class RetroArchReader:
         self.command = READ_MEMORY
         self.signature_ok = False
         self.names: dict[int, str] = {}
+        self.jiggy_map: dict[int, list[int]] | None = None
+        self.honeycomb_map: dict[int, list[int]] | None = None
+        self._hook_heads: tuple[tuple[int, int], tuple[int, int]] | None = None
+        self._hook_pages: dict[int, bytes] = {}
+        self._hook_pending: list[str] = []
+        self._hook_due = False
         self._name_asks: list[_Ask] = []
         self._ask: _Ask | None = None
         self._state: bkdata.GameState | None = None
@@ -346,6 +354,9 @@ class RetroArchReader:
             if time.monotonic() - self._last_ok > GRACE:
                 self._drop("", 0.0)
             else:
+                if ask.kind in ("hook_span", "hook_page"):
+                    self._hook_heads = None
+                    self._hook_pending.clear()
                 self._send(self._next_live())
         elif ask.command == READ_MEMORY and not ask.retried:
             # GET_STATUS には返事があったのに、読み出しに返事が無い: もう一方の命令で聞き直す
@@ -370,6 +381,7 @@ class RetroArchReader:
                 return
             self._last_status = now
             self._last_ok = now
+            self._hook_due = True
             self._send(self._next_live())
             return
         self.mode, self.crc = st.content, st.crc
@@ -387,6 +399,9 @@ class RetroArchReader:
             self._drop("", 0.0)  # ゲームを閉じた・コアが替わった
         elif ask.kind == "name":
             self._next_name()  # 名前は読めなくても、取得状況の表示は止めない
+        elif ask.kind in ("hook_span", "hook_page"):
+            self._hook_pending.clear()
+            self._enter_live()  # フック確認に失敗しても、元の式で表示を続ける
         else:
             self._not_bk()
 
@@ -435,28 +450,91 @@ class RetroArchReader:
         elif ask.kind == "name":
             self.names[ask.level] = rd.decode_name(rd.n64_slice(data, ask.skip, ask.want))
             self._next_name()
+        elif ask.kind == "hook_span":
+            self._on_hook_span(data)
+        elif ask.kind == "hook_page":
+            self._hook_pages[ask.page] = rd.unswap(data)
+            self._step_hooks()
         elif ask.kind == "block":
             self._on_block(data)
 
     def _next_name(self):
-        """名前を1つずつ読む。読み終えたら遊んでいる間の読みへ。"""
+        """名前を1つずつ読む。読み終えたら集計フックの確認へ。"""
         if self._name_asks:
             ask = self._name_asks.pop(0)
             self._send(replace(ask, command=self.command))
             return
+        if HOOK_SPAN_AT + rd.HOOK_SPAN_SIZE <= self.size:
+            self._send(_Ask("hook_span", self.command, HOOK_SPAN_AT, rd.HOOK_SPAN_SIZE))
+            return
+        self._enter_live()
+
+    def _enter_live(self):
         self.phase = "live"
         self.hint = ""
         self._misses = 0
         self._last_ok = time.monotonic()
         self._send(self._next_live())
 
+    def _on_hook_span(self, data: bytes):
+        heads = rd.hook_heads(rd.unswap(data))
+        if heads == self._hook_heads:
+            if self.phase != "live":
+                self._enter_live()
+            else:
+                self._send(self._next_live())
+            return
+        self._hook_heads = heads
+        self._hook_pages = {}
+        self.jiggy_map = None
+        self.honeycomb_map = None
+        self._hook_pending = []
+        if rd.is_custom_hook(heads[0]):
+            self._hook_pending.append("jiggy")
+        if rd.is_custom_hook(heads[1]):
+            self._hook_pending.append("hc")
+        self._step_hooks()
+
+    def _step_hooks(self):
+        while self._hook_pending:
+            kind = self._hook_pending[0]
+            if kind == "jiggy":
+                entry, target, max_id = rd.ADDR_JIGGY_LEVEL_TOTAL, rd.ADDR_JIGGY_IS_COLLECTED, rd.MAX_JIGGY_ID
+            else:
+                entry, target, max_id = rd.ADDR_HC_LEVEL_TOTAL, rd.ADDR_HC_IS_COLLECTED, rd.MAX_HONEYCOMB_ID
+            try:
+                resolved = rd.resolve_level_map(self._hook_pages, entry, target, max_id, ram_size=self.size)
+            except rd.MissingPageError as need:
+                if len(self._hook_pages) >= rd.HOOK_MAX_PAGES:
+                    self._hook_pending.pop(0)
+                    continue
+                rng = clamp_read(need.page - rd.KSEG0, rd.HOOK_PAGE_SIZE, self.size)
+                if rng is None:
+                    self._hook_pending.pop(0)
+                    continue
+                start, length = rng
+                self._send(_Ask("hook_page", self.command, start, length, page=need.page))
+                return
+            if kind == "jiggy":
+                self.jiggy_map = resolved
+            else:
+                self.honeycomb_map = resolved
+            self._hook_pending.pop(0)
+        if self.phase != "live":
+            self._enter_live()
+        else:
+            self._send(self._next_live())
+
     def _next_live(self) -> _Ask:
         if time.monotonic() - self._last_status >= STATUS_EVERY:
             return _Ask("status", "GET_STATUS")
+        if self._hook_due and HOOK_SPAN_AT + rd.HOOK_SPAN_SIZE <= self.size:
+            self._hook_due = False
+            return _Ask("hook_span", self.command, HOOK_SPAN_AT, rd.HOOK_SPAN_SIZE)
         return _Ask("block", self.command, BLOCK_AT, rd.BLOCK_SIZE)
 
     def _on_block(self, block: bytes):
-        st = rd.decode(block, None)
+        st = rd.decode(block, None, jiggy_map=self.jiggy_map, honeycomb_map=self.honeycomb_map)
         if st is not None:
             st.source = "retroarch"
         if self._filter.push(st) is st and st is not None:

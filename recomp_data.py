@@ -38,6 +38,22 @@ _JINJO_AT = 9 * 32
 _PADDING_AT = _JINJO_AT + 8
 EXE_SIZE_VERIFIED = 19106304  # 拡張データの番地を確かめた版（v1.0.2）の本体の大きさ
 
+# ステージ別のジグソー・ハニカム集計関数（改造版が割り当てを変えるとき、先頭をフックする）
+ADDR_JIGGY_LEVEL_TOTAL = 0x803211AC   # jiggyscore_get_level_total(level)
+ADDR_JIGGY_IS_COLLECTED = 0x80320FE0  # jiggyscore_isCollected(id)
+ADDR_HC_LEVEL_TOTAL = 0x803213F8      # honeycombscore_get_level_total(level)
+ADDR_HC_IS_COLLECTED = 0x803212E4     # honeycombscore_isCollected(id)
+HOOK_SPAN_ADDR = ADDR_JIGGY_LEVEL_TOTAL
+HOOK_SPAN_SIZE = (ADDR_HC_LEVEL_TOTAL + 8) - ADDR_JIGGY_LEVEL_TOTAL  # 0x254 (596 バイト、4 バイト境界)
+VANILLA_PROLOGUE = (0x27BDFFD8, 0xAFBF0024)  # addiu $sp, $sp, -40; sw $ra, 0x24($sp)
+HOOK_PAGE_SIZE = 0x1000
+HOOK_MAX_PAGES = 16
+HOOK_MAX_STEPS = 2000
+MAX_JIGGY_ID = 104      # jiggyscore は 13 バイト
+MAX_HONEYCOMB_ID = 24   # sHoneycombScore は 3 バイト
+_STACK_INIT = 0x80FFFF00   # 実 RAM と重ならない仮想スタック（書き込みはサンドボックス内に閉じる）
+_SENTINEL_RA = 0x80000004  # 関数の戻り先番兵
+
 LEVEL_MENU = 13  # ムービー・メニュー系
 MAP_OUT = 0      # current_map に入れる「ステージ外」（mapdata.MAP_TO_LEVEL に無い番号）
 MAP_FILE_SELECT = 0x91
@@ -88,7 +104,12 @@ def retention(extension: bytes | None, exe_size: int, note_saving_mode: str | No
     return jinjo_by_level(data[_JINJO_AT:_PADDING_AT])
 
 
-def decode(block: bytes, jinjo_retention: bytes | None) -> bkdata.GameState | None:
+def decode(
+    block: bytes,
+    jinjo_retention: bytes | None,
+    jiggy_map: dict[int, list[int]] | None = None,
+    honeycomb_map: dict[int, list[int]] | None = None,
+) -> bkdata.GameState | None:
     """まとめ読み（BLOCK_ADDR から BLOCK_SIZE バイト、ホストの並び）を GameState にする。
 
     ステージ番号が 0..13 の外なら、崩れた読みとして None。ステージ名は入れない。
@@ -103,7 +124,8 @@ def decode(block: bytes, jinjo_retention: bytes | None) -> bkdata.GameState | No
         return None
     items = list(struct.unpack(f">{bkdata.ITEM_COUNT}i", at(ADDR_ITEMS, 4 * bkdata.ITEM_COUNT)))
     st = bkdata.from_raw(at(ADDR_JIGGY, 13), at(ADDR_HONEYCOMB, 3), at(ADDR_NOTES, 14),
-                         items, level, jinjo_retention)
+                         items, level, jinjo_retention,
+                         jiggy_map=jiggy_map, honeycomb_map=honeycomb_map)
     st.source = "recomp"
     # ファイル選択中の level は 13 ではなく 11 のことがある。マップ番号は 0x91 だけを使う
     # （ほかの値は MAP_TO_LEVEL に無いことがあり、入れると数字が消える）
@@ -126,6 +148,305 @@ def parse_name_table(table: bytes) -> dict[int, int]:
 
 def decode_name(raw: bytes) -> str:
     return raw.split(b"\0", 1)[0].decode("latin-1").strip()
+
+
+# ---------------------------------------------------------------- 改造版の集計フック解析
+class MissingPageError(Exception):
+    """フック解析に必要な 4KB ページがまだキャッシュに無い。"""
+
+    def __init__(self, page: int):
+        super().__init__(f"missing page {page:#x}")
+        self.page = page
+
+
+def hook_heads(span_n64: bytes) -> tuple[tuple[int, int], tuple[int, int]]:
+    """HOOK_SPAN_ADDR から読んだ N64 並びのバイト列 → (ジグソー集計の先頭 2 語, ハニカム集計の先頭 2 語)。"""
+    if len(span_n64) < HOOK_SPAN_SIZE:
+        return (0, 0), (0, 0)
+    jig = struct.unpack_from(">2I", span_n64, 0)
+    hc = struct.unpack_from(">2I", span_n64, ADDR_HC_LEVEL_TOTAL - HOOK_SPAN_ADDR)
+    return jig, hc
+
+
+def is_custom_hook(head: tuple[int, int]) -> bool:
+    """未初期化ゼロでも元のゲームのプロローグでもないとき True。"""
+    return head[0] != 0 and head != VANILLA_PROLOGUE
+
+
+def _s32(x: int) -> int:
+    x &= 0xFFFFFFFF
+    return x - 0x100000000 if x & 0x80000000 else x
+
+
+def _s16(x: int) -> int:
+    x &= 0xFFFF
+    return x - 0x10000 if x & 0x8000 else x
+
+
+def _s8(x: int) -> int:
+    x &= 0xFF
+    return x - 0x100 if x & 0x80 else x
+
+
+def trace_collectible_ids(
+    pages: dict[int, bytes],
+    entry: int,
+    level: int,
+    target_fn: int,
+    ram_size: int = 0x800000,
+    max_steps: int = HOOK_MAX_STEPS,
+) -> list[int] | None:
+    """フックされた集計関数をサンドボックス実行し、target_fn(id) に渡された ID 一覧を返す。
+
+    pages に無い RAM ページが必要になったら MissingPageError(page) を投げる。
+    未対応命令・範囲外参照・ステップ超過などの異常時は None（元のゲームの式へフォールバック）。
+    """
+    ram_end = KSEG0 + ram_size
+    writes: dict[int, int] = {}
+
+    def get_byte(va: int) -> int:
+        va &= 0xFFFFFFFF
+        if va in writes:
+            return writes[va]
+        if not (KSEG0 <= va < ram_end):
+            raise ValueError("out of range")
+        page = va & ~(HOOK_PAGE_SIZE - 1)
+        data = pages.get(page)
+        if data is None:
+            raise MissingPageError(page)
+        off = va - page
+        if off >= len(data):
+            raise ValueError("short page")
+        return data[off]
+
+    def u16(va: int) -> int:
+        return (get_byte(va) << 8) | get_byte(va + 1)
+
+    def u32(va: int) -> int:
+        return ((get_byte(va) << 24) | (get_byte(va + 1) << 16)
+                | (get_byte(va + 2) << 8) | get_byte(va + 3))
+
+    def w8(va: int, val: int) -> None:
+        writes[va & 0xFFFFFFFF] = val & 0xFF
+
+    def w16(va: int, val: int) -> None:
+        w8(va, val >> 8)
+        w8(va + 1, val)
+
+    def w32(va: int, val: int) -> None:
+        w8(va, val >> 24)
+        w8(va + 1, val >> 16)
+        w8(va + 2, val >> 8)
+        w8(va + 3, val)
+
+    regs = [0] * 32
+    regs[4] = level & 0xFFFFFFFF  # $a0 = level
+    regs[29] = _STACK_INIT        # $sp
+    regs[31] = _SENTINEL_RA       # $ra
+    hi = lo = 0
+    pc = entry
+    ids: list[int] = []
+
+    def exec_one(word: int, cur_pc: int) -> tuple[int | None, bool]:
+        nonlocal hi, lo
+        op = (word >> 26) & 0x3F
+        rs = (word >> 21) & 0x1F
+        rt = (word >> 16) & 0x1F
+        rd = (word >> 11) & 0x1F
+        sh = (word >> 6) & 0x1F
+        fn = word & 0x3F
+        imm = word & 0xFFFF
+        simm = _s16(imm)
+        next_target: int | None = None
+        likely_skip = False
+
+        if word == 0:
+            pass
+        elif op == 0x00:
+            if fn == 0x00:
+                regs[rd] = (regs[rt] << sh) & 0xFFFFFFFF
+            elif fn == 0x02:
+                regs[rd] = (regs[rt] & 0xFFFFFFFF) >> sh
+            elif fn == 0x03:
+                regs[rd] = (_s32(regs[rt]) >> sh) & 0xFFFFFFFF
+            elif fn == 0x04:
+                regs[rd] = (regs[rt] << (regs[rs] & 31)) & 0xFFFFFFFF
+            elif fn == 0x06:
+                regs[rd] = (regs[rt] & 0xFFFFFFFF) >> (regs[rs] & 31)
+            elif fn == 0x07:
+                regs[rd] = (_s32(regs[rt]) >> (regs[rs] & 31)) & 0xFFFFFFFF
+            elif fn == 0x08:
+                next_target = regs[rs]
+            elif fn == 0x09:
+                next_target = regs[rs]
+                regs[rd] = (cur_pc + 8) & 0xFFFFFFFF
+            elif fn == 0x10:
+                regs[rd] = hi
+            elif fn == 0x12:
+                regs[rd] = lo
+            elif fn == 0x18:
+                prod = _s32(regs[rs]) * _s32(regs[rt])
+                lo, hi = prod & 0xFFFFFFFF, (prod >> 32) & 0xFFFFFFFF
+            elif fn == 0x19:
+                prod = (regs[rs] & 0xFFFFFFFF) * (regs[rt] & 0xFFFFFFFF)
+                lo, hi = prod & 0xFFFFFFFF, (prod >> 32) & 0xFFFFFFFF
+            elif fn == 0x1A:
+                b = _s32(regs[rt])
+                if b == 0:
+                    raise ValueError("div0")
+                a = _s32(regs[rs])
+                q = int(a / b)
+                lo, hi = q & 0xFFFFFFFF, (a - q * b) & 0xFFFFFFFF
+            elif fn == 0x1B:
+                b = regs[rt] & 0xFFFFFFFF
+                if b == 0:
+                    raise ValueError("divu0")
+                a = regs[rs] & 0xFFFFFFFF
+                lo, hi = (a // b) & 0xFFFFFFFF, (a % b) & 0xFFFFFFFF
+            elif fn in (0x20, 0x21):
+                regs[rd] = (regs[rs] + regs[rt]) & 0xFFFFFFFF
+            elif fn in (0x22, 0x23):
+                regs[rd] = (regs[rs] - regs[rt]) & 0xFFFFFFFF
+            elif fn == 0x24:
+                regs[rd] = regs[rs] & regs[rt]
+            elif fn == 0x25:
+                regs[rd] = regs[rs] | regs[rt]
+            elif fn == 0x26:
+                regs[rd] = regs[rs] ^ regs[rt]
+            elif fn == 0x27:
+                regs[rd] = (~(regs[rs] | regs[rt])) & 0xFFFFFFFF
+            elif fn == 0x2A:
+                regs[rd] = 1 if _s32(regs[rs]) < _s32(regs[rt]) else 0
+            elif fn == 0x2B:
+                regs[rd] = 1 if (regs[rs] & 0xFFFFFFFF) < (regs[rt] & 0xFFFFFFFF) else 0
+            else:
+                raise ValueError(f"unsupported R-op {fn:#x}")
+        elif op == 0x01:
+            if rt in (0x00, 0x02):
+                cond = _s32(regs[rs]) < 0
+            elif rt in (0x01, 0x03):
+                cond = _s32(regs[rs]) >= 0
+            else:
+                raise ValueError(f"unsupported REGIMM {rt:#x}")
+            if cond:
+                next_target = (cur_pc + 4 + simm * 4) & 0xFFFFFFFF
+            elif rt in (0x02, 0x03):
+                likely_skip = True
+        elif op == 0x02:
+            next_target = ((cur_pc + 4) & 0xF0000000) | ((word & 0x3FFFFFF) << 2)
+        elif op == 0x03:
+            next_target = ((cur_pc + 4) & 0xF0000000) | ((word & 0x3FFFFFF) << 2)
+            regs[31] = (cur_pc + 8) & 0xFFFFFFFF
+        elif op == 0x04:
+            if regs[rs] == regs[rt]:
+                next_target = (cur_pc + 4 + simm * 4) & 0xFFFFFFFF
+        elif op == 0x05:
+            if regs[rs] != regs[rt]:
+                next_target = (cur_pc + 4 + simm * 4) & 0xFFFFFFFF
+        elif op == 0x06:
+            if _s32(regs[rs]) <= 0:
+                next_target = (cur_pc + 4 + simm * 4) & 0xFFFFFFFF
+        elif op == 0x07:
+            if _s32(regs[rs]) > 0:
+                next_target = (cur_pc + 4 + simm * 4) & 0xFFFFFFFF
+        elif op in (0x08, 0x09):
+            regs[rt] = (regs[rs] + simm) & 0xFFFFFFFF
+        elif op == 0x0A:
+            regs[rt] = 1 if _s32(regs[rs]) < simm else 0
+        elif op == 0x0B:
+            regs[rt] = 1 if (regs[rs] & 0xFFFFFFFF) < (simm & 0xFFFFFFFF) else 0
+        elif op == 0x0C:
+            regs[rt] = regs[rs] & imm
+        elif op == 0x0D:
+            regs[rt] = regs[rs] | imm
+        elif op == 0x0E:
+            regs[rt] = regs[rs] ^ imm
+        elif op == 0x0F:
+            regs[rt] = (imm << 16) & 0xFFFFFFFF
+        elif op == 0x14:
+            if regs[rs] == regs[rt]:
+                next_target = (cur_pc + 4 + simm * 4) & 0xFFFFFFFF
+            else:
+                likely_skip = True
+        elif op == 0x15:
+            if regs[rs] != regs[rt]:
+                next_target = (cur_pc + 4 + simm * 4) & 0xFFFFFFFF
+            else:
+                likely_skip = True
+        elif op == 0x16:
+            if _s32(regs[rs]) <= 0:
+                next_target = (cur_pc + 4 + simm * 4) & 0xFFFFFFFF
+            else:
+                likely_skip = True
+        elif op == 0x17:
+            if _s32(regs[rs]) > 0:
+                next_target = (cur_pc + 4 + simm * 4) & 0xFFFFFFFF
+            else:
+                likely_skip = True
+        elif op == 0x20:
+            regs[rt] = _s8(get_byte((regs[rs] + simm) & 0xFFFFFFFF)) & 0xFFFFFFFF
+        elif op == 0x21:
+            regs[rt] = _s16(u16((regs[rs] + simm) & 0xFFFFFFFF)) & 0xFFFFFFFF
+        elif op == 0x23:
+            regs[rt] = u32((regs[rs] + simm) & 0xFFFFFFFF)
+        elif op == 0x24:
+            regs[rt] = get_byte((regs[rs] + simm) & 0xFFFFFFFF)
+        elif op == 0x25:
+            regs[rt] = u16((regs[rs] + simm) & 0xFFFFFFFF)
+        elif op == 0x28:
+            w8((regs[rs] + simm) & 0xFFFFFFFF, regs[rt])
+        elif op == 0x29:
+            w16((regs[rs] + simm) & 0xFFFFFFFF, regs[rt])
+        elif op == 0x2B:
+            w32((regs[rs] + simm) & 0xFFFFFFFF, regs[rt])
+        else:
+            raise ValueError(f"unsupported op {op:#x}")
+        regs[0] = 0
+        return next_target, likely_skip
+
+    try:
+        for _ in range(max_steps):
+            if pc == _SENTINEL_RA:
+                return ids
+            if pc == target_fn:
+                ids.append(_s32(regs[4]))
+                regs[2] = 1  # $v0 = 1（取得済みとして次の項目へ進める）
+                pc = regs[31]
+                continue
+            word = u32(pc)
+            tgt, lskip = exec_one(word, pc)
+            if tgt is not None:
+                exec_one(u32(pc + 4), pc + 4)
+                pc = tgt
+            elif lskip:
+                pc = (pc + 8) & 0xFFFFFFFF
+            else:
+                pc = (pc + 4) & 0xFFFFFFFF
+    except ValueError:
+        return None
+    return None
+
+
+def resolve_level_map(
+    pages: dict[int, bytes],
+    entry: int,
+    target_fn: int,
+    max_id: int,
+    ram_size: int = 0x800000,
+) -> dict[int, list[int]] | None:
+    """全ステージ（1..11）の割り当て ID 表を解決する。不足ページがあれば MissingPageError。
+
+    異常時や全ステージ空のときは None（元のゲームの式へフォールバック）。
+    """
+    out: dict[int, list[int]] = {}
+    for lv in bkdata.LEVEL_IDS:
+        ids = trace_collectible_ids(pages, entry, lv, target_fn, ram_size=ram_size)
+        if ids is None:
+            return None
+        if any(not (1 <= i <= max_id) for i in ids):
+            return None
+        out[lv] = list(dict.fromkeys(ids))
+    return out if any(out.values()) else None
 
 
 class StableFilter:

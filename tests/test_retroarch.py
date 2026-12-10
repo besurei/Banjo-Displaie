@@ -12,11 +12,13 @@ import time as real_time
 import pytest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import bkdata  # noqa: E402
 import recomp  # noqa: E402
 import recomp_data as rd  # noqa: E402
 import retroarch as ra  # noqa: E402
+from test_recomp_data import BK4_SAMPLE_HC, BK4_SAMPLE_JIGGY, build_table_hook_ram  # noqa: E402
 
 RAM8 = 0x800000
 NAMES = {1: "MUMBO'S MOUNTAIN", 2: "TREASURE TROVE COVE", 3: "CLANKER'S CAVERN", 4: "BUBBLEGLOOP SWAMP",
@@ -74,6 +76,16 @@ class FakeRetroArch:
     def set_jiggy(self, jig_id):
         off = rd.ADDR_JIGGY - rd.KSEG0 + (jig_id - 1) // 8
         self.mem[off ^ 3] |= 1 << (jig_id & 7)
+
+    def set_honeycomb(self, hc_id):
+        off = rd.ADDR_HONEYCOMB - rd.KSEG0 + (hc_id - 1) // 8
+        self.mem[off ^ 3] |= 1 << (hc_id & 7)
+
+    def install_bk4_hooks(self):
+        hooked = build_table_hook_ram(BK4_SAMPLE_JIGGY, BK4_SAMPLE_HC)
+        for va, n in ((rd.HOOK_SPAN_ADDR, rd.HOOK_SPAN_SIZE), (0x80783000, 0x1000), (0x80791000, 0x1000)):
+            off = va - rd.KSEG0
+            self.w(va, bytes(hooked[off:off + n]))
 
     def serve(self):
         if self.sock.fileno() == -1:  # 終了した RetroArch
@@ -527,3 +539,41 @@ def test_state_needs_two_equal_reads(env):
         seen.append(st.current_level if st else None)
     assert set(seen) == {1}
     assert st.levels[1].jiggy_count == 1 and bkdata.bit_is_set(bytes(13), 1) is False
+
+
+@pytest.mark.parametrize("core", ["mupen", "parallel"])
+def test_bk4_hook_mapping_mupen_and_parallel(env, core):
+    """RetroArch（Mupen / ParallelN64）でも BK4 フックを非同期解決し、正しいステージへ加算する。"""
+    clock, _, make = env
+    server, reader = make(core=core)
+    server.install_bk4_hooks()
+    server.set_level(4, 0x0D)
+    server.set_jiggy(85)     # Spiral Village（level 4）の Kurkoin（バニラでは level 9 枠）
+    server.set_jiggy(21)     # Honeycomb Land（level 11）の Kurkoin
+    server.set_honeycomb(7)  # Witchless Wilds（level 6）のハニカム
+    st = live(clock, reader, server, limit=80)
+    assert server.violations == []
+    assert st.levels[4].jiggy_count == 1 and st.levels[9].jiggy_count == 0
+    assert st.levels[11].jiggy_count == 1 and st.jiggy_total == 2
+    assert st.levels[6].honeycomb_count == 1
+
+
+def test_bk4_late_hook_detected_after_live(env):
+    """起動直後はバニラで接続し、後から BK4 フックが入った場合も 1 秒周期の確認で自動反映される。"""
+    clock, _, make = env
+    server, reader = make()
+    server.w(rd.ADDR_JIGGY_LEVEL_TOTAL, struct.pack(">2I", *rd.VANILLA_PROLOGUE))
+    server.w(rd.ADDR_HC_LEVEL_TOTAL, struct.pack(">2I", *rd.VANILLA_PROLOGUE))
+    server.set_level(4, 0x0D)
+    server.set_jiggy(85)
+    before = live(clock, reader, server)
+    assert before.levels[4].jiggy_count == 0 and before.levels[9].jiggy_count == 1
+
+    server.install_bk4_hooks()
+    after = None
+    for _ in range(60):
+        st = step(clock, reader, server)
+        if st is not None and st.levels[4].jiggy_count == 1:
+            after = st
+            break
+    assert after is not None and after.levels[9].jiggy_count == 0 and server.violations == []

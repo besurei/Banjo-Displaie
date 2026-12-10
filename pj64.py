@@ -134,10 +134,12 @@ class Pj64Reader(recomp.RecompReader):
     def __init__(self):
         super().__init__()
         self._configs: list[ConfigRomName] = []
+        self._ram_size = 0x800000
 
     def close(self):
         super().close()
         self._configs = []
+        self._ram_size = 0x800000
 
     def attach(self) -> bool:
         if self.handle and self._alive():
@@ -159,9 +161,20 @@ class Pj64Reader(recomp.RecompReader):
             recomp._k32.CloseHandle(handle)
             return False
         self.handle, self.pid, self.rdram, self.exe = handle, pid, rdram, exe
+        self._ram_size = self._read_ram_size()
         self._set_configs(exe)
         self._update_mode()
         return True
+
+    def _read_ram_size(self) -> int:
+        try:
+            word = recomp._read(self.handle, self.rdram + rd.RAM_SIZE_ADDR - rd.KSEG0, 4)
+            size = struct.unpack("<I", word)[0]
+            if size in (0x400000, 0x800000):
+                return size
+        except OSError:
+            pass
+        return 0x800000
 
     def _set_configs(self, exe: Path):
         """見る順: 本体の横の Config、次に %APPDATA%。"""
@@ -193,7 +206,8 @@ class Pj64Reader(recomp.RecompReader):
         except OSError:
             self.close()
             raise
-        st = rd.decode(block, None)
+        self._refresh_hooks(self._ram_size)
+        st = rd.decode(block, None, jiggy_map=self._jiggy_map, honeycomb_map=self._honeycomb_map)
         if st is not None:
             st.source = "pj64"
         self._update_mode()

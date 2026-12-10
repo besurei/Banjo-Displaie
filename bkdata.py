@@ -149,18 +149,23 @@ def from_raw(
     items: list[int],
     current_level: int,
     jinjo_retention: bytes | None,
+    jiggy_map: dict[int, list[int]] | None = None,
+    honeycomb_map: dict[int, list[int]] | None = None,
 ) -> GameState:
     """メモリから読んだ生データを GameState にする。
 
     note_scores: itemscore の noteScores（ステージ番号で引く u8 配列）
     items: D_80385F30（s32 の配列）
     jinjo_retention: ステージ番号で引く u8 配列（Lighthouse の保持機能）。無ければ None
+    jiggy_map / honeycomb_map: 改造版がステージ別の割り当てを書き換えているときの {level: [id, ...]}。無ければ元の式
     """
     levels: dict[int, LevelState] = {}
     for lv in LEVEL_IDS:
         st = LevelState(level=lv)
-        st.jiggies = [bit_is_set(jiggy_bytes, i) for i in jiggy_ids(lv)]
-        st.honeycombs = [bit_is_set(honeycomb_bytes, i) for i in honeycomb_ids(lv)]
+        j_ids = jiggy_map.get(lv, []) if jiggy_map is not None else jiggy_ids(lv)
+        h_ids = honeycomb_map.get(lv, []) if honeycomb_map is not None else honeycomb_ids(lv)
+        st.jiggies = [bit_is_set(jiggy_bytes, i) for i in j_ids]
+        st.honeycombs = [bit_is_set(honeycomb_bytes, i) for i in h_ids]
         if lv != 11:
             n = note_scores[lv] if lv < len(note_scores) else 0
             held = items[ITEM_NOTE] if lv == current_level and len(items) > ITEM_NOTE else None
