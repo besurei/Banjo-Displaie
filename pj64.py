@@ -19,6 +19,7 @@ import recomp_data as rd
 
 PROCESS_NAME = "project64.exe"
 TITLE_MARK = " - Luna's Project64"
+HOOK_RETRY_INTERVAL = 1.0
 
 # 窓の題を読む関数。ctypes.windll.user32 の型は変えないように、別に持つ
 _u32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -135,11 +136,15 @@ class Pj64Reader(recomp.RecompReader):
         super().__init__()
         self._configs: list[ConfigRomName] = []
         self._ram_size = 0x800000
+        self._next_hook_retry = 0.0
+        self._hook_pages: dict[int, bytes] = {}
 
     def close(self):
         super().close()
         self._configs = []
         self._ram_size = 0x800000
+        self._next_hook_retry = 0.0
+        self._hook_pages.clear()
 
     def attach(self) -> bool:
         if self.handle and self._alive():
@@ -191,6 +196,57 @@ class Pj64Reader(recomp.RecompReader):
                 return
         self.mode = window_rom_name(self.pid) or self.mode
 
+    def _refresh_rom_hooks(self):
+        try:
+            heads = rd.hook_heads(self._read_n64(rd.HOOK_SPAN_ADDR, rd.HOOK_SPAN_SIZE))
+        except OSError:
+            return
+        now = time.monotonic()
+        changed = heads != self._hook_heads
+        if not changed and (not self._next_hook_retry or now < self._next_hook_retry):
+            return
+        previous = self._hook_heads
+        self._hook_heads = heads
+        if not any(rd.is_custom_hook(head) for head in heads):
+            self._jiggy_map = self._honeycomb_map = None
+            self._hook_pages.clear()
+            self._next_hook_retry = 0.0
+            return
+        self._next_hook_retry = now + HOOK_RETRY_INTERVAL
+        pages: dict[int, bytes] = {}
+        if not changed:
+            self._ram_size = self._read_ram_size()
+            # 同じジャンプ先でも表が後から完成する。解決済みなら参照ページだけ比較する。
+            if self._hook_pages:
+                try:
+                    for addr, data in self._hook_pages.items():
+                        if addr >= rd.KSEG0 + self._ram_size:
+                            break
+                        pages[addr] = self._read_n64(addr, len(data))
+                    if pages == self._hook_pages:
+                        return
+                except OSError:
+                    return
+                pages.clear()
+        complete = True
+
+        def resolve(index, old, entry, target, limit):
+            nonlocal complete
+            if not rd.is_custom_hook(heads[index]):
+                return None
+            result = self._resolve_one_map(pages, entry, target, limit, self._ram_size)
+            if result is None:
+                complete = False
+                if previous is not None and previous[index] == heads[index]:
+                    return old
+            return result
+
+        self._jiggy_map = resolve(0, self._jiggy_map, rd.ADDR_JIGGY_LEVEL_TOTAL,
+                                  rd.ADDR_JIGGY_IS_COLLECTED, rd.MAX_JIGGY_ID)
+        self._honeycomb_map = resolve(1, self._honeycomb_map, rd.ADDR_HC_LEVEL_TOTAL,
+                                      rd.ADDR_HC_IS_COLLECTED, rd.MAX_HONEYCOMB_ID)
+        self._hook_pages = pages if complete else {}
+
     def read_state(self) -> bkdata.GameState | None:
         if not self.handle:
             raise OSError("接続していない")
@@ -201,16 +257,31 @@ class Pj64Reader(recomp.RecompReader):
         if not found:
             self.close()
             return None
+        old_mode = self.mode
+        self._update_mode()
+        if self.mode != old_mode:
+            self._filter.reset()
+            self._state = None
+            self._hook_heads = self._jiggy_map = self._honeycomb_map = None
+            self._hook_pages.clear()
+            self._next_hook_retry = 0.0
+            self._ram_size = self._read_ram_size()
         try:
             block = recomp._read(self.handle, self.rdram + rd.BLOCK_ADDR - rd.KSEG0, rd.BLOCK_SIZE)
         except OSError:
             self.close()
             raise
-        self._refresh_hooks(self._ram_size)
+        self._refresh_rom_hooks()
         st = rd.decode(block, None, jiggy_map=self._jiggy_map, honeycomb_map=self._honeycomb_map)
         if st is not None:
             st.source = "pj64"
-        self._update_mode()
+            if self._jiggy_map is not None:
+                # 集計表から抜けた ID や複数行に載る ID も、全体では取得ビットを一度だけ数える。
+                offset = rd.ADDR_JIGGY - rd.BLOCK_ADDR
+                bits = rd.n64_slice(block[offset:offset + 16], 0, 13)
+                st.collected_jiggy_total = sum(
+                    bkdata.bit_is_set(bits, i) for i in range(1, rd.MAX_JIGGY_ID + 1)
+                )
         if self._filter.push(st) is st and st is not None:
             # 名前は写しに足す（フィルタが持つ値は、次の読みと比べるので変えない）
             self._state = replace(st, names=self._read_names())

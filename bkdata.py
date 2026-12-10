@@ -90,6 +90,7 @@ class GameState:
     honeycombs_per_world: int = -1
     special_level: int = -1
     limits_unknown: bool = False  # True = 上限が分からない（Recompiled の改造版）。取った数だけ出す
+    collected_jiggy_total: int | None = None  # 特殊な割り当てで、行の和と実取得数が異なる場合に使う
 
     def jiggy_max(self) -> int:
         return self.jiggies_per_world if self.jiggies_per_world > 0 else 10
@@ -127,6 +128,8 @@ class GameState:
 
     @property
     def jiggy_total(self) -> int:
+        if self.collected_jiggy_total is not None:
+            return self.collected_jiggy_total
         return sum(s.jiggy_count for s in self.levels.values())
 
     @property

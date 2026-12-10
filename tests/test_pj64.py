@@ -255,13 +255,23 @@ def test_search_once_per_second(monkeypatch, tmp_path):
     assert calls == ["project64.exe"] and game.k32.closed == 1
 
 
-def test_bk4_hook_mapping_and_late_install(monkeypatch, tmp_path):
+@pytest.mark.parametrize("early_jump", [False, True])
+def test_bk4_hook_mapping_and_late_install(monkeypatch, tmp_path, early_jump):
     """起動直後はバニラ、後から BK4 フックが入った場合も自動で検知して正しいステージへ加算する。"""
     game = Game(monkeypatch, tmp_path)
     ram_n64 = bytearray(0x800000)
     struct.pack_into(">2I", ram_n64, r.ADDR_JIGGY_LEVEL_TOTAL - r.KSEG0, *r.VANILLA_PROLOGUE)
     struct.pack_into(">2I", ram_n64, r.ADDR_HC_LEVEL_TOTAL - r.KSEG0, *r.VANILLA_PROLOGUE)
-    ram_host = bytearray(swapped(bytes(ram_n64)))
+    hooked = swapped(bytes(build_table_hook_ram(BK4_SAMPLE_JIGGY, BK4_SAMPLE_HC)))
+    if early_jump:
+        start = r.HOOK_SPAN_ADDR - r.KSEG0
+        end = start + r.HOOK_SPAN_SIZE
+        ram_host = bytearray(len(ram_n64))
+        ram_host[start:end] = hooked[start:end]
+    else:
+        ram_host = bytearray(swapped(bytes(ram_n64)))
+    now = [12.0]
+    monkeypatch.setattr(pj64.time, "monotonic", lambda: now[0])
     game.blocks = [block(level=4, jiggy_ids=(85, 21), honeycomb_ids=(5, 7))]
     orig_read = game.read
 
@@ -280,11 +290,40 @@ def test_bk4_hook_mapping_and_late_install(monkeypatch, tmp_path):
     before = reader.read_state()
     assert before.levels[4].jiggy_count == 0 and before.levels[9].jiggy_count == 1  # フック前はバニラ式
 
-    # ゲームが BK4 のフックをインストール
-    hooked = swapped(bytes(build_table_hook_ram(BK4_SAMPLE_JIGGY, BK4_SAMPLE_HC)))
+    # ジャンプ命令が先に入っている場合は、再試行の時刻まで進める。
     ram_host[:] = hooked
+    if early_jump:
+        assert reader.read_state().levels[4].jiggy_count == 0
+        assert reader._jiggy_map is None
+        now[0] += 1.0
     reader.read_state()  # 1 回目はフィルタ待ち
     after = reader.read_state()
     assert after.levels[4].jiggy_count == 1 and after.levels[9].jiggy_count == 0
     assert after.levels[11].jiggy_count == 1 and after.jiggy_total == 2
     assert after.levels[4].honeycomb_count == 1 and after.levels[6].honeycomb_count == 1
+
+    # 同じプロセスで、同じジャンプ先に別の割り当て表を持つ ROM へ切り替える。
+    monkeypatch.setattr(pj64, "window_rom_name", lambda pid: "別の ROM")
+    ram_host[:] = swapped(bytes(build_table_hook_ram({2: [85, 21]}, {3: [5, 7]})))
+    assert reader.read_state() is None
+    switched = reader.read_state()
+    assert reader.mode == "別の ROM"
+    assert switched.levels[2].jiggy_count == 2 and switched.levels[4].jiggy_count == 0
+    assert switched.levels[3].honeycomb_count == 2
+
+    # 取得済み ID 21 がどの行にも無く、85 が二つの行にあっても、合計は実取得数。
+    monkeypatch.setattr(pj64, "window_rom_name", lambda pid: "重複する ROM")
+    game.blocks = [block(level=4, jiggy_ids=(21, 47, 85))]
+    ram_host[:] = swapped(bytes(build_table_hook_ram({2: [85], 4: [85]}, {3: [5, 7]})))
+    assert reader.read_state() is None
+    duplicate = reader.read_state()
+    assert duplicate.levels[2].jiggy_count == duplicate.levels[4].jiggy_count == 1
+    assert duplicate.totals([4])[0] == 3
+
+    # 先頭命令と ROM 名はそのまま。先に解決できた疎な表が後で完成する。
+    ram_host[:] = hooked
+    now[0] += 1.0
+    reader.read_state()
+    complete = reader.read_state()
+    assert complete.levels[2].jiggy_count == 0 and complete.levels[11].jiggy_count == 1
+    assert complete.jiggy_total == 3
