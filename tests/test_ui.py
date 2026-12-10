@@ -251,3 +251,68 @@ def test_icon_three_modes_and_settings_tab(display, tmp_path):
 
     display.choose_icon_mode("builtin")
     assert jd.load_settings()["icon_mode"] == "builtin"
+
+
+def test_async_overlay_server_http11_and_fast_image_ops(display):
+    import http.client
+    import time
+    from PySide6.QtGui import QColor, QImage
+    from overlay_server import OverlayServer
+
+    # trimmed(): 透明余白が厳密に切り落とされること
+    src = QImage(32, 32, QImage.Format.Format_ARGB32)
+    src.fill(QColor(0, 0, 0, 0))
+    for y in range(6, 20):
+        for x in range(8, 26):
+            src.setPixelColor(x, y, QColor(255, 200, 40, 255))
+    tr = jd.trimmed(src)
+    assert (tr.width(), tr.height()) == (18, 14)
+
+    # dimmed(): 透明部分を維持しつつ不透明部分が暗い灰色になること
+    dm = jd.dimmed(src).toImage()
+    assert dm.pixelColor(0, 0).alpha() == 0
+    c = dm.pixelColor(12, 12)
+    assert c.alpha() == 255
+    assert c.red() == c.green() == c.blue()
+    assert 60 <= c.red() <= 160
+
+    # OverlayServer: publish_async + HTTP/1.1 Keep-Alive 連続取得
+    srv = OverlayServer(jd.OVERLAY_HTML, port=0)
+    try:
+        port = srv.server_address[1]
+        display.attach_server(srv)
+        display.toggle_sample(True)
+        deadline = time.monotonic() + 2.0
+        while srv.latest() is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert srv.latest() is not None
+
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2.0)
+        for _ in range(3):
+            conn.request("GET", "/overlay.png")
+            resp = conn.getresponse()
+            body = resp.read()
+            assert resp.status == 200
+            assert body[:8] == b"\x89PNG\r\n\x1a\n"
+        conn.close()
+    finally:
+        display.server = None
+        srv.stop()
+
+
+def test_adaptive_polling_interval(display):
+    display.timer.start(jd.POLL_MS)
+    assert display.timer.interval() == jd.POLL_MS
+
+    # 実ゲーム接続中は POLL_MS_ACTIVE (50ms) に短縮される
+    live = b.sample_state()
+    live.source = "pj64"
+    display.pj64 = _FakeReader(True, live, "Hack")
+    display.poll()
+    assert display.timer.interval() == jd.POLL_MS_ACTIVE
+
+    # 切断後は POLL_MS (100ms) に戻って省電力
+    display.pj64 = _FakeReader(False, None, "")
+    display.poll()
+    assert display.timer.interval() == jd.POLL_MS
+    display.timer.stop()

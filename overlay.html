@@ -21,19 +21,26 @@
   var source = null;
   var timer = null;
 
-  // 裏で読み終えてから差し替える。あとから届いた古い画像で上書きしない
+  function show(img, no) {
+    if (no < shownNo) return;
+    shownNo = no;
+    if (shown) shown.replaceWith(img);
+    else document.body.appendChild(img);
+    shown = img;
+  }
+
+  // 裏でデコードまで終えてから差し替える（古いフレームで上書きせず、描画ちらつきも防ぐ）
   function load(version) {
     var no = ++requested;
     var img = new Image();
     img.alt = "";
-    img.onload = function () {
-      if (no < shownNo) return;
-      shownNo = no;
-      if (shown) shown.replaceWith(img);
-      else document.body.appendChild(img);
-      shown = img;
-    };
+    img.decoding = "async";
     img.src = BASE + "/overlay.png?v=" + encodeURIComponent(version);
+    if (typeof img.decode === "function") {
+      img.decode().then(function () { show(img, no); }, function () {});
+    } else {
+      img.onload = function () { show(img, no); };
+    }
   }
 
   // 切れたら約1秒後につなぎ直す。その間は最後の画像を出したままにする

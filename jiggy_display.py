@@ -19,7 +19,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import QBuffer, QIODevice, QPointF, QRectF, QSize, Qt, QTimer
-from PySide6.QtGui import (QAction, QActionGroup, QColor, QFont, QFontDatabase, QFontMetricsF,
+from PySide6.QtGui import (QAction, QActionGroup, QBrush, QColor, QFont, QFontDatabase, QFontMetricsF,
                            QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap,
                            QPolygonF)
 from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QMenu,
@@ -39,7 +39,7 @@ from recomp import RecompReader
 from recomp_data import MAP_FILE_SELECT
 from ui_dialogs import ObsGuideDialog, SettingsDialog
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 RECOMP_ERROR_HOLD = 1.5  # 秒。検索は1秒に1回なので、その間もエラーを出したままにする（ちらつき防止）
 # 読むだけの素材（profiles 等）。exe（PyInstaller）では展開先、開発中はこのフォルダ
 HERE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
@@ -107,7 +107,11 @@ JIGGY_RGB = "#ffc61a"
 HONEY_RGB = "#ffb000"
 NOTE_RGB = "#ff5a3c"
 POLL_MS = 100
+POLL_MS_ACTIVE = 50  # 実ゲーム接続中は 50ms 周期にして取得→表示の応答性を高める
+SAVE_DEBOUNCE_MS = 250
 PNG_QUALITY = 80  # Qt の PNG は大きいほど圧縮が軽い。既定より保存が速く、容量は1割増える程度
+# trimmed() 用: alpha <= 40 を \x00、> 40 を \x01 へ一括変換する C テーブル
+_TRIM_TABLE = bytes(1 if i > 40 else 0 for i in range(256))
 
 DEFAULT_SETTINGS = {"profile": "vanilla.json", "zoom": 1.0, "layout": "wide",
                     "on_top": False, "save_file": "", "bg_opacity": 0, "game_dir": "",
@@ -205,14 +209,20 @@ def pretty_name(raw: str) -> str:
 
 
 def dimmed(img: QImage) -> QPixmap:
-    """まだ取っていない用: 灰色にして暗くする（透明度はそのまま）。"""
-    g = img.convertToFormat(QImage.Format.Format_ARGB32)
-    for y in range(g.height()):
-        for x in range(g.width()):
-            c = g.pixelColor(x, y)
-            v = int((c.red() * 0.3 + c.green() * 0.59 + c.blue() * 0.11) * 0.65)
-            g.setPixelColor(x, y, QColor(v, v, v, c.alpha()))
-    return QPixmap.fromImage(g)
+    """まだ取っていない用: 灰色にして暗くする（透明度はそのまま）。Qt C++ 処理で高速化。"""
+    src = img.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+    gray = src.convertToFormat(QImage.Format.Format_Grayscale8).convertToFormat(
+        QImage.Format.Format_ARGB32_Premultiplied
+    )
+    p = QPainter(gray)
+    # 0.65 倍の暗さ（35% 黒を重ねる）
+    p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceAtop)
+    p.fillRect(gray.rect(), QColor(0, 0, 0, round(255 * 0.35)))
+    # 元画像のアルファチャンネルをそのまま復元する
+    p.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+    p.drawImage(0, 0, src)
+    p.end()
+    return QPixmap.fromImage(gray)
 
 
 def outlined(img: QImage) -> QImage:
@@ -238,11 +248,42 @@ def outlined(img: QImage) -> QImage:
 
 def trimmed(img: QImage) -> QImage:
     """周りの透明な余白を切り落とす（素材ごとの余白の差で、大きさがずれないように）。"""
-    pts = [(x, y) for y in range(img.height()) for x in range(img.width()) if img.pixelColor(x, y).alpha() > 40]
-    if not pts:
+    src = img.convertToFormat(QImage.Format.Format_ARGB32)
+    w, h = src.width(), src.height()
+    if w <= 0 or h <= 0:
         return img
-    xs, ys = [x for x, _ in pts], [y for _, y in pts]
-    return img.copy(min(xs), min(ys), max(xs) - min(xs) + 1, max(ys) - min(ys) + 1)
+    bpl = src.bytesPerLine()
+    raw = memoryview(src.constBits()).tobytes()
+    top = -1
+    bottom = -1
+    left = w
+    right = -1
+    for y in range(h):
+        # ARGB32（リトルエンディアン）の並びは B, G, R, A なので 3::4 がアルファ列
+        row_start = y * bpl
+        alpha_mask = raw[row_start + 3:row_start + w * 4:4].translate(_TRIM_TABLE)
+        first = alpha_mask.find(1)
+        if first != -1:
+            if top == -1:
+                top = y
+            bottom = y
+            if first < left:
+                left = first
+            last = alpha_mask.rfind(1)
+            if last > right:
+                right = last
+    if top == -1:
+        return img
+    return img.copy(left, top, right - left + 1, bottom - top + 1)
+
+
+def _encode_png(img: QImage) -> bytes | None:
+    """QImage を PNG バイト列へ変換する（裏スレッドからも安全に呼べる）。"""
+    buf = QBuffer()
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    if not img.save(buf, "PNG", PNG_QUALITY):
+        return None
+    return bytes(buf.data())
 
 
 def _prepare_icon_pair(img: QImage, apply_outline: bool) -> tuple[QPixmap, QPixmap]:
@@ -312,6 +353,17 @@ def pick_font_family() -> str:
     return "Segoe UI"
 
 
+def _make_checker_brush(cell: int = 12) -> QBrush:
+    """透過確認用の市松模様タイルブラシ（paintEvent での毎フレーム数千回ループを省く）。"""
+    tile = QPixmap(cell * 2, cell * 2)
+    p = QPainter(tile)
+    p.fillRect(0, 0, cell * 2, cell * 2, QColor("#c4c4c4"))
+    p.fillRect(cell, 0, cell, cell, QColor("#9a9a9a"))
+    p.fillRect(0, cell, cell, cell, QColor("#9a9a9a"))
+    p.end()
+    return QBrush(tile)
+
+
 class _OverlayCanvas(QWidget):
     """オーバーレイのプレビュー描画領域。画面に収まらない場合のみ表示を縮小する（OBS 出力は原寸）。"""
 
@@ -319,20 +371,18 @@ class _OverlayCanvas(QWidget):
         super().__init__(display)
         self.display = display
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
+        self._checker = _make_checker_brush(12)
 
     def paintEvent(self, _ev):
         p = QPainter(self)
         if self.display.settings["bg_opacity"] < 100:  # 窓では、透ける分を市松模様で見せる
-            s = 12
-            for y in range(0, self.height(), s):
-                for x in range(0, self.width(), s):
-                    p.fillRect(x, y, s, s, QColor("#9a9a9a" if (x // s + y // s) % 2 else "#c4c4c4"))
-        p.fillRect(self.rect(), self.display.background())
-        scale = self.display._preview_scale
-        if scale != 1.0:
+            p.fillRect(self.rect(), self._checker)
+        img = self.display.get_overlay_image()
+        if self.display._preview_scale != 1.0:
             p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-            p.scale(scale, scale)
-        self.display.paint_content(p, self.display.content_size())
+            p.drawImage(QRectF(self.rect()), img, QRectF(img.rect()))
+        else:
+            p.drawImage(0, 0, img)
         p.end()
 
 
@@ -362,6 +412,16 @@ class Display(QWidget):
         self.server: OverlayServer | None = None  # ブラウザソース用。ポートは main() だけが開く
         self.server_failed = False
         self.last_published: QImage | None = None
+        self._cached_overlay: QImage | None = None
+        self._cached_overlay_key: str = ""
+        self._icon_rev = 0
+        self._font_cache: dict[tuple[str, int, bool], QFont] = {}
+        self._toolbar_sig: tuple | None = None
+        self._save_cache: tuple[str, int, bkdata.GameState] | None = None
+        self._settings_dirty = False
+        self._save_timer = QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.timeout.connect(self._flush_settings)
         self._settings_dlg: SettingsDialog | None = None
         self._obs_dlg: ObsGuideDialog | None = None
         self.family = pick_font_family()
@@ -461,14 +521,6 @@ class Display(QWidget):
         return self.status
 
     def _update_toolbar(self):
-        self._btn_obs.setText(t("tb_obs"))
-        self._btn_obs.setToolTip(t("tb_obs_tip"))
-        self._btn_sample.setText(t("tb_sample"))
-        self._btn_sample.setToolTip(t("tb_sample_tip"))
-        self._btn_sample.setChecked(self.sample_mode)
-        self._btn_settings.setText(t("tb_settings"))
-        self._btn_settings.setToolTip(t("tb_settings_tip"))
-
         color = "#8b95a5"
         badge = t("tb_badge_waiting")
         tip = self.display_status() or badge
@@ -497,15 +549,29 @@ class Display(QWidget):
             color = "#ff6b6b"
             tip = t("tb_server_err_tip")
 
+        scaled = self._preview_scale < 0.999
+        sz = self.content_size() if scaled else None
+        sig = (i18n.current(), self.sample_mode, color, badge, tip, scaled,
+               (sz.width(), sz.height()) if sz is not None else None)
+        if sig == self._toolbar_sig:
+            return
+        self._toolbar_sig = sig
+
+        self._btn_obs.setText(t("tb_obs"))
+        self._btn_obs.setToolTip(t("tb_obs_tip"))
+        self._btn_sample.setText(t("tb_sample"))
+        self._btn_sample.setToolTip(t("tb_sample_tip"))
+        self._btn_sample.setChecked(self.sample_mode)
+        self._btn_settings.setText(t("tb_settings"))
+        self._btn_settings.setToolTip(t("tb_settings_tip"))
+
         self._status_dot.setStyleSheet(f"color: {color}; font-size: 11px;")
         self._status_badge.setText(badge)
         self._status_badge.setToolTip(tip)
         self._status_dot.setToolTip(tip)
 
-        scaled = self._preview_scale < 0.999
         self._scale_note.setVisible(scaled)
-        if scaled:
-            sz = self.content_size()
+        if scaled and sz is not None:
             self._scale_note.setText(t("tb_badge_scaled"))
             self._scale_note.setToolTip(t("tb_scaled_tip", w=sz.width(), h=sz.height()))
 
@@ -554,11 +620,28 @@ class Display(QWidget):
                 self.move(x, y)
                 return
 
+    def _schedule_save_settings(self):
+        """スライダー連続操作時のディスク書き込み連打を防ぐためのデバウンス保存。"""
+        self._settings_dirty = True
+        self._save_timer.start(SAVE_DEBOUNCE_MS)
+
+    def _flush_settings(self):
+        if self._save_timer.isActive():
+            self._save_timer.stop()
+        if self._settings_dirty:
+            self._settings_dirty = False
+            save_settings(self.settings)
+
     def closeEvent(self, ev):
+        if self._save_timer.isActive():
+            self._save_timer.stop()
+        self._settings_dirty = False
         pos = self.pos()
         self.settings["win_x"] = pos.x()
         self.settings["win_y"] = pos.y()
         save_settings(self.settings)
+        if self.server is not None:
+            self.server.stop()
         if self._settings_dlg is not None:
             self._settings_dlg.close()
         if self._obs_dlg is not None:
@@ -624,8 +707,12 @@ class Display(QWidget):
         self._publish_now()
 
     # ------------------------------------------------------------ 読み取り
+    def _layout_sig(self) -> tuple:
+        rows = self.rows()
+        return (rows, [self.level_name(lv) for lv in rows], self.content_size())
+
     def poll(self):
-        before = (self.rows(), [self.level_name(lv) for lv in self.rows()], self.content_size())
+        before = self._layout_sig()
         before_key = self.hack_key()
         try:
             self._read_source()
@@ -640,15 +727,21 @@ class Display(QWidget):
             # 実ゲームへ接続できた瞬間にサンプル表示を自動解除し、配信時の切り替え忘れを防ぐ
             self.sample_mode = False
         self._was_live = is_live
+        # 実ゲーム接続中は 50ms 周期へ短縮し、待機中は 100ms にして省電力にする
+        want_ms = POLL_MS_ACTIVE if is_live else POLL_MS
+        if self.timer.isActive() and self.timer.interval() != want_ms:
+            self.timer.setInterval(want_ms)
         if self.server_failed:
             self.status = (self.status + t("status_no_browser")).lstrip(" /／")
-        if (self.rows(), [self.level_name(lv) for lv in self.rows()], self.content_size()) != before:
+        after = self._layout_sig()
+        if after != before:
             self._resize_to_content()
         self._update_toolbar()
-        if self.hack_key() != before_key or (self.rows(), [self.level_name(lv) for lv in self.rows()], self.content_size()) != before:
+        if self.hack_key() != before_key or after != before:
             self._sync_dialogs()
         view = self.view_key()
         if view != self.last_view:  # 描画は重いので、中身が変わったときだけ
+            self._cached_overlay = None
             self.update()
             if self.publish_overlay():
                 self.last_view = view  # 送れなかったときは、次の周期でやり直す
@@ -675,7 +768,13 @@ class Display(QWidget):
             self._read_pj64()
         elif source == "save":
             p = Path(save_file)
-            self.state = bkdata.from_save_json(json.loads(p.read_text(encoding="utf-8")))
+            mtime = p.stat().st_mtime_ns
+            if self._save_cache and self._save_cache[0] == save_file and self._save_cache[1] == mtime:
+                self.state = self._save_cache[2]
+            else:
+                st = bkdata.from_save_json(json.loads(p.read_text(encoding="utf-8")))
+                self._save_cache = (save_file, mtime, st)
+                self.state = st
             self.status = t("status_save", name=f"{p.parent.name}/{p.name}")
         else:
             self.state = None
@@ -734,7 +833,7 @@ class Display(QWidget):
         """画面に出る内容をまとめた文字列。"""
         rows = self.rows()
         return repr((self.display_state(), self.display_status(), self.sample_mode, rows,
-                     [self.level_name(lv) for lv in rows], self.settings, i18n.current()))
+                     [self.level_name(lv) for lv in rows], self.settings, i18n.current(), self._icon_rev))
 
     # ------------------------------------------------------------ 大きさ
     def layout_mode(self) -> str:
@@ -753,9 +852,13 @@ class Display(QWidget):
         return v * TALL_SCALE if self.layout_mode() == "tall" else v
 
     def _font(self, px: float, bold=True) -> QFont:
-        f = QFont(self.family)
-        f.setPixelSize(max(6, int(self.z(px))))
-        f.setWeight(QFont.Weight.ExtraBold if bold else QFont.Weight.Normal)
+        key = (self.family, max(6, int(self.z(px))), bool(bold))
+        f = self._font_cache.get(key)
+        if f is None:
+            f = QFont(key[0])
+            f.setPixelSize(key[1])
+            f.setWeight(QFont.Weight.ExtraBold if key[2] else QFont.Weight.Normal)
+            self._font_cache[key] = f
         return f
 
     def _name_width(self) -> float:
@@ -801,7 +904,8 @@ class Display(QWidget):
 
     def set_zoom(self, factor: float):
         self.settings[self.zoom_key()] = round(min(3.0, max(0.5, factor)), 2)
-        save_settings(self.settings)
+        self._schedule_save_settings()
+        self._cached_overlay = None
         self._resize_to_content()
         self._sync_dialogs()
         self.update()
@@ -917,24 +1021,29 @@ class Display(QWidget):
         p.end()
         return img
 
+    def get_overlay_image(self) -> QImage:
+        """最新状態のオーバーレイ画像をキャッシュして返す（窓と OBS の二重描画を防ぐ）。"""
+        key = self.view_key()
+        if self._cached_overlay is None or self._cached_overlay_key != key:
+            self._cached_overlay = self.render_overlay()
+            self._cached_overlay_key = key
+        return self._cached_overlay
+
     def attach_server(self, server: OverlayServer):
         self.server = server
         self.last_published = None
         self.last_view = ""  # 次の周期で、今の絵を必ず送る
 
     def publish_overlay(self) -> bool:
-        """絵が変わったときだけ PNG にして、ブラウザソースへ送る。送り終えた（送る必要がない）なら True。"""
+        """絵が変わったときだけ PNG にして、ブラウザソースへ送る。PNG 圧縮は裏スレッドで非同期実行。"""
         if self.server is None:
             return True
-        img = self.render_overlay()
+        img = self.get_overlay_image()
         if img == self.last_published:
             return True
-        buf = QBuffer()
-        buf.open(QIODevice.OpenModeFlag.WriteOnly)
-        if not img.save(buf, "PNG", PNG_QUALITY):
-            return False
-        self.server.publish(bytes(buf.data()))
         self.last_published = img
+        # 独立したコピーを渡して裏スレッドで PNG 化（メイン UI スレッドを止めない）
+        self.server.publish_async(img.copy(), _encode_png)
         return True
 
     def numbers_state(self) -> tuple[bkdata.GameState | None, str]:
@@ -1267,7 +1376,8 @@ class Display(QWidget):
 
     def choose_opacity(self, pct: int):
         self.settings["bg_opacity"] = max(0, min(100, int(pct)))
-        save_settings(self.settings)
+        self._schedule_save_settings()
+        self._cached_overlay = None
         self._sync_dialogs()
         self.update()
         self._publish_now()
@@ -1357,6 +1467,8 @@ class Display(QWidget):
 
     def reload_icons(self):
         self.icons = self._build_icons()
+        self._icon_rev += 1
+        self._cached_overlay = None
         self.last_published = None  # アイコン変更を必ず OBS へ送る
         self._sync_dialogs()
         self.update()
