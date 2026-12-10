@@ -35,6 +35,7 @@ from lighthouse import LighthouseReader
 from mapdata import MAP_TO_LEVEL
 from overlay_server import DEFAULT_PORT, OverlayServer
 from pj64 import Pj64Reader
+from retroarch import HINT_NETCMD, HINT_NOT_BK, RetroArchReader
 from recomp import RecompReader
 from recomp_data import MAP_FILE_SELECT
 from ui_dialogs import ObsGuideDialog, SettingsDialog
@@ -397,6 +398,8 @@ class Display(QWidget):
         self.recomp_mode = ""  # 表示中の Recompiled のゲームモード（"" は通常のゲーム）
         self.pj64 = Pj64Reader()
         self.pj64_mode = ""  # 表示中の Project64 の ROM 名（分からなければ ""）
+        self.retroarch = RetroArchReader()
+        self.retroarch_mode = ""  # 表示中の RetroArch の ROM 名（GET_STATUS の名前）
         # Recompiled / Project64 の読み取りエラー: (状態の文, 出しておく期限)
         self.reader_error: tuple[str, float] | None = None
         gd = self.settings.get("game_dir")  # 未設定なら None（Lighthouse の起動中は exe の場所を使う）
@@ -535,6 +538,8 @@ class Display(QWidget):
                 color, badge = "#3ddc84", t("tb_badge_recomp")
             elif src == "pj64":
                 color, badge = "#3ddc84", t("tb_badge_pj64")
+            elif src == "retroarch":
+                color, badge = "#3ddc84", t("tb_badge_retroarch")
             elif src == "save":
                 color, badge = "#66b2ff", t("tb_badge_save")
             key = self.hack_key()
@@ -651,7 +656,7 @@ class Display(QWidget):
     # ------------------------------------------------------------ 表示するステージと名前
     def hack_key(self) -> str:
         source = self.state.source if self.state is not None else ""
-        return bkdata.hack_key(source, self.hack.stem, self.recomp_mode, self.pj64_mode)
+        return bkdata.hack_key(source, self.hack.stem, self.recomp_mode, self.pj64_mode, self.retroarch_mode)
 
     def overrides(self) -> tuple[set[int], set[int]]:
         o = self.settings.setdefault("hacks", {}).get(self.hack_key(), {})
@@ -722,7 +727,7 @@ class Display(QWidget):
             self.status = t("status_error", err=friendly_error(e))
             traceback.print_exc()
         self.state = self.jinjo_memo.apply(self.state, self.hack_key())
-        is_live = self.state is not None and self.state.source in ("lighthouse", "recomp", "pj64")
+        is_live = self.state is not None and self.state.source in ("lighthouse", "recomp", "pj64", "retroarch")
         if is_live and not self._was_live and self.sample_mode:
             # 実ゲームへ接続できた瞬間にサンプル表示を自動解除し、配信時の切り替え忘れを防ぐ
             self.sample_mode = False
@@ -754,18 +759,23 @@ class Display(QWidget):
         self.hack = self.hack_watcher.poll()
         save_file = self.settings.get("save_file")
         source = bkdata.pick_source(attached, lambda: self._attach(self.recomp), save_file,
-                                    lambda: self._attach(self.pj64))
+                                    lambda: self._attach(self.pj64), lambda: self._attach(self.retroarch))
         if source == "lighthouse":
             self.recomp.close()
             self.pj64.close()
+            self.retroarch.close()
             self.reader_error = None
             self.state = self.reader.read_state()
             self.status = ""  # 読めているときは何も出さない（待ち・エラーだけ出す）
         elif source == "recomp":
             self.pj64.close()
+            self.retroarch.close()
             self._read_recomp()
         elif source == "pj64":
+            self.retroarch.close()
             self._read_pj64()
+        elif source == "retroarch":
+            self._read_retroarch()
         elif source == "save":
             p = Path(save_file)
             mtime = p.stat().st_mtime_ns
@@ -780,11 +790,15 @@ class Display(QWidget):
             self.state = None
             if self.reader_error and time.monotonic() < self.reader_error[1]:
                 self.status = self.reader_error[0]
+            elif self.retroarch.hint == HINT_NETCMD:
+                self.status = t("status_ra_netcmd", port=self.retroarch.port)
+            elif self.retroarch.hint == HINT_NOT_BK:
+                self.status = t("status_ra_not_bk")
             else:
                 self.status = t("status_waiting")
 
     def _attach(self, reader) -> bool:
-        """Recompiled / Project64 につなぐ。"""
+        """Recompiled / Project64 / RetroArch につなぐ。"""
         try:
             attached = reader.attach()
         except Exception as e:  # ここの失敗で、セーブの表示を止めない
@@ -822,6 +836,14 @@ class Display(QWidget):
             return
         self.pj64_mode = self.pj64.mode  # close() で空になるので、読めたときに写す
         self.state = replace(st, limits_unknown=True)  # 無改造かどうか見分けられない
+        self.status = ""
+
+    def _read_retroarch(self):
+        st = self._read_attached(self.retroarch)
+        if st is None:
+            return
+        self.retroarch_mode = self.retroarch.mode  # close() で空になるので、読めたときに写す
+        self.state = replace(st, limits_unknown=True)  # Project64 と同じく、無改造かどうか見分けない
         self.status = ""
 
     def _reader_failed(self, reader, e: Exception):

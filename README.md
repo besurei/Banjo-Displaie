@@ -56,11 +56,36 @@ Banjo Displaie does **not** ship any copyrighted game sprites. Open **Settings �
 | Lighthouse | Banjo-Kazooie PC port |
 | Banjo Recompiled | N64 recompilation |
 | LUNA's Project64 | N64 emulator |
+| RetroArch | Mupen64Plus-Next / ParallelN64 cores — **needs a one-time setting in RetroArch (see below)** |
 
 - **Compatible ROM**: Banjo-Kazooie (US v1.0) and romhacks based on it only
 - **Read-only**: Never writes to the game, emulator, ROM, or save files
 - **LUNA's Project64**: Romhacks that patch game code (such as The Corrupted Jiggys v2.0) are also detected. Counts are shown without maximums. If a hack relocates game data, compare numbers with the pause screen on first use
 - **Troubleshooting**: If it cannot connect, make sure the game/emulator is not running as Administrator
+
+### RetroArch (extra setup required)
+
+> **Heads-up:** RetroArch support takes more effort than the other platforms. Banjo Displaie can only talk to RetroArch through RetroArch's **Network Commands** feature, which is **off by default** and hidden behind the advanced settings. You need to turn it on once, then restart RetroArch.
+
+Tested with RetroArch 1.22.2 (Windows), Mupen64Plus-Next and ParallelN64 cores, and the Banjo-Kazooie (USA) v1.0 ROM.
+
+1. In RetroArch, open **Settings → User Interface** and turn on **Show Advanced Settings** (otherwise the next option is hidden)
+2. Open **Settings → Network** and turn on **Network Commands**. Leave **Network Command Port** at **55355**
+3. **Quit RetroArch and start it again.** The setting only takes effect after a restart. RetroArch saves it when it quits
+4. Load Banjo-Kazooie. Banjo Displaie connects within a few seconds
+
+If the status line says…
+
+- **"No reply from RetroArch"**: Network Commands is still off, RetroArch has not been restarted since you turned it on, or the port is not 55355
+- **"this game is not supported"**: the running game is not Banjo-Kazooie US v1.0 (or a hack based on it). Japanese and European ROMs are not supported
+
+Notes:
+
+- **Read-only**: Banjo Displaie only sends read commands (`GET_STATUS`, `READ_CORE_MEMORY`, `READ_CORE_RAM`). In RetroArch 1.22.2, reading memory does not turn off RetroAchievements hardcore mode
+- **Network safety**: While Network Commands is on, RetroArch accepts commands from your local network, not only from your PC. If Windows Firewall asks about RetroArch, you can choose **not** to allow it. Banjo Displaie talks to RetroArch inside your PC, so it still works. Turn Network Commands off again when you no longer need it
+- **Counts without maximums**: As with Project64, Banjo Displaie cannot tell an unmodified ROM from a hack, so it shows counts without maximums. Hidden stages are saved per ROM name
+- **Save states and rewind**: The numbers follow save states and rewind. One limitation: the Jinjo colors remembered for *other* stages can still show colors from before the state was loaded, until you enter that stage again
+- **Parallel Launcher** runs its own copy of RetroArch (ParallelN64 core). Reading from it is confirmed. It is **not** confirmed whether Parallel Launcher keeps the Network Commands setting between launches. Open the RetroArch menu during play (F1 by default) to change it
 
 ---
 
@@ -109,11 +134,36 @@ Banjo Displaie does **not** ship any copyrighted game sprites. Open **Settings �
 - **Lighthouse**（バンカズ PC ポート）
 - **Banjo Recompiled**（N64 リコンパイル）
 - **LUNA's Project64**（N64 エミュレータ）
+- **RetroArch**（Mupen64Plus-Next / ParallelN64 コア）— **RetroArch 側で一度だけ設定が必要です（下の「RetroArch で使うとき」）**
 
 - **対応 ROM**: Banjo-Kazooie **US v1.0**、およびそれをベースとした改造版のみ
 - **読み取り専用**: ゲーム・エミュレータ・ROM・セーブデータには一切書き込みを行いません
 - **LUNA's Project64**: ゲームのプログラムを書き換えたハック（The Corrupted Jiggys v2.0 で確認）にも対応。上限は出さず、取った数だけを表示します。データの保存場所まで変えたハックでは数が違う可能性があるので、初回はポーズ画面と見比べてください
 - **つながらないとき**: ゲームやエミュレータを「管理者として実行」している場合は外してください
+
+### RetroArch で使うとき（追加の設定が必要）
+
+> **ご注意:** RetroArch はほかの対応環境より手間がかかります。Banjo Displaie は RetroArch の **「ネットワークコマンド」** という機能を通してしか読めません。この機能は**最初はオフ**で、詳細設定の中に隠れています。一度オンにして、RetroArch を起動し直す必要があります。
+
+確認した環境: RetroArch 1.22.2（Windows）、Mupen64Plus-Next コアと ParallelN64 コア、Banjo-Kazooie（北米版）v1.0 の ROM。
+
+1. RetroArch の **「設定」→「ユーザーインターフェース」** で **「詳細設定を表示」** をオンにします（オフのままだと次の項目が出てきません）
+2. **「設定」→「ネットワーク」** で **「ネットワークコマンド」** をオンにします。**「ネットワークコマンドのポート」** は **55355** のままにしてください
+3. **RetroArch を一度終了して、起動し直します。** 設定は起動し直したときから効きます。設定は終了時に保存されます
+4. バンカズを起動すると、数秒でつながります
+
+下の状態の文が出たときは:
+
+- **「RetroArch から返事がありません」**: ネットワークコマンドがオフのまま、オンにしたあと RetroArch を起動し直していない、またはポートが 55355 ではない
+- **「RetroArch で動いているゲームは対象外です」**: 動いているのが Banjo-Kazooie 北米版 v1.0（またはそれをもとにした改造版）ではありません。日本版・欧州版の ROM には対応していません
+
+補足:
+
+- **読むだけ**: 送るのは読み出しの命令（`GET_STATUS`、`READ_CORE_MEMORY`、`READ_CORE_RAM`）だけです。RetroArch 1.22.2 では、メモリを読んでも RetroAchievements のハードコアモードは解除されません
+- **ネットワークの安全**: ネットワークコマンドがオンの間、RetroArch はこの PC だけでなく、同じネットワークのほかの機器からの命令も受け付けます。Windows ファイアウォールが RetroArch について聞いてきたら、**許可しなくて大丈夫です**（Banjo Displaie は PC の中だけで話すので、そのまま使えます）。使わないときは、ネットワークコマンドをオフに戻してください
+- **上限は出しません**: Project64 と同じく、無改造か改造版かを見分けられないので、取った数だけを出します。隠したステージは ROM の名前ごとに保存されます
+- **ステートセーブ・巻き戻し**: 数はステートのロードや巻き戻しに合わせて変わります。ひとつだけ限界があり、今いない別のステージのジンジョーの色は、ロード前の色が残ることがあります（そのステージに入り直すと正しくなります）
+- **Parallel Launcher** は中に専用の RetroArch（ParallelN64 コア）を持っています。読み取りは確認済みです。ただ、Parallel Launcher がネットワークコマンドの設定を次の起動まで保つかは**未確認**です。設定は遊んでいる最中に RetroArch のメニュー（既定は F1）から変えられます
 
 ---
 

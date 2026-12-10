@@ -280,11 +280,12 @@ class JinjoMemo:
 
 
 def pick_source(lighthouse_attached: bool, recomp_attach: Callable[[], bool], save_file: str,
-                pj64_attach: Callable[[], bool] | None = None) -> str:
-    """読み取り元: "lighthouse" → "recomp" → "pj64" → "save" → ""（待ち）。
+                pj64_attach: Callable[[], bool] | None = None,
+                retroarch_attach: Callable[[], bool] | None = None) -> str:
+    """読み取り元: "lighthouse" → "recomp" → "pj64" → "retroarch" → "save" → ""（待ち）。
 
     recomp_attach は Lighthouse につながっていないときだけ、pj64_attach は Recompiled にも
-    つながらないときだけ呼ぶ（プロセスの検索を省く）。
+    つながらないときだけ、retroarch_attach は Project64 にもつながらないときだけ呼ぶ（検索を省く）。
     """
     if lighthouse_attached:
         return "lighthouse"
@@ -292,10 +293,13 @@ def pick_source(lighthouse_attached: bool, recomp_attach: Callable[[], bool], sa
         return "recomp"
     if pj64_attach is not None and pj64_attach():
         return "pj64"
+    if retroarch_attach is not None and retroarch_attach():
+        return "retroarch"
     return "save" if save_file else ""
 
 
-def hack_key(source: str, lighthouse_stem: str, recomp_mode: str, pj64_mode: str = "") -> str:
+def hack_key(source: str, lighthouse_stem: str, recomp_mode: str, pj64_mode: str = "",
+             retroarch_mode: str = "") -> str:
     """ステージの出し入れを保存する鍵。"" は改造版なし。読み取り元をまたいで持ち越さない。"""
     if source == "lighthouse":
         return lighthouse_stem
@@ -303,6 +307,8 @@ def hack_key(source: str, lighthouse_stem: str, recomp_mode: str, pj64_mode: str
         return f"recomp:{recomp_mode}"
     if source == "pj64":  # 無改造かどうか見分けられないので、ROM 名が空でも鍵を持つ
         return f"pj64:{pj64_mode}"
+    if source == "retroarch":  # 同じく、ROM 名（GET_STATUS の名前）が空でも鍵を持つ
+        return f"retroarch:{retroarch_mode}"
     return ""
 
 

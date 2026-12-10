@@ -96,6 +96,8 @@ class FakeReader:
         self.exe = None
         self.attach_error = self.read_error = None
         self.attach_calls = self.close_calls = 0
+        self.hint = ""   # RetroArch の案内（ほかの読み取り元では使わない）
+        self.port = 55355
 
     def attach(self):
         self.attach_calls += 1
@@ -129,6 +131,7 @@ def display(tmp_path, monkeypatch):
     w.timer.stop()
     w.reader, w.recomp, w.hack_watcher = FakeReader(), FakeReader(), FakeWatcher()
     w.pj64 = FakeReader()  # 差し替えないと、この PC の本物の Project64 を探す
+    w.retroarch = FakeReader()  # 同じく、本物の RetroArch に UDP で聞きに行かない
     yield w
     w.deleteLater()
     app.processEvents()
@@ -295,3 +298,85 @@ def test_no_denominator_or_complete_colour_when_limits_unknown(display, monkeypa
     assert not any("/" in text for text, _ in drawn)
     assert ("10", "#ffffff") in drawn and ("100", "#ffffff") in drawn
     assert ("10", jd.JIGGY_RGB) not in drawn and not any(c == jd.NOTE_RGB for _, c in drawn)
+
+
+# ---------------------------------------------------------------- RetroArch
+def test_pick_source_retroarch_last_and_scanned_only_then():
+    scans = []
+
+    def attach(name, result):
+        def f():
+            scans.append(name)
+            return result
+        return f
+
+    assert b.pick_source(False, attach("rc", False), "s", attach("pj", True), attach("ra", True)) == "pj64"
+    assert scans == ["rc", "pj"]
+    assert b.pick_source(False, attach("rc", False), "s", attach("pj", False), attach("ra", True)) == "retroarch"
+    assert scans == ["rc", "pj", "rc", "pj", "ra"]
+    assert b.pick_source(False, attach("rc", False), "s", attach("pj", False), attach("ra", False)) == "save"
+    assert b.pick_source(True, attach("rc", True), "s", attach("pj", True), attach("ra", True)) == "lighthouse"
+    assert scans == ["rc", "pj", "rc", "pj", "ra", "rc", "pj", "ra"]
+
+
+def test_hack_key_retroarch():
+    assert b.hack_key("retroarch", "cheato", "m", "pj", "Banjo-Kazooie (USA)") == "retroarch:Banjo-Kazooie (USA)"
+    assert b.hack_key("retroarch", "cheato", "m", "pj", "") == "retroarch:"
+    assert b.hack_key("pj64", "cheato", "m", "pj", "ra") == "pj64:pj"
+    assert jd.format_hack_label("retroarch:BK ハック") == "RetroArch — BK ハック"
+    assert jd.format_hack_label("retroarch:") == "RetroArch"
+
+
+def test_retroarch_limits_unknown_and_stage_hide_saved_per_rom(display):
+    rom = "BK ハック, v1.1"
+    display.retroarch = FakeReader(True, make_state("retroarch"), rom)
+    display.poll()
+    assert display.state.source == "retroarch" and display.state.limits_unknown and display.status == ""
+    assert display.hack_key() == f"retroarch:{rom}" and len(display.rows()) == 11
+    display.toggle_level(5, False)
+    assert 5 not in display.rows()
+    saved = json.loads(jd.SETTINGS_FILE.read_text(encoding="utf-8"))
+    assert saved["hacks"][f"retroarch:{rom}"]["hide"] == [5]
+
+
+def test_retroarch_not_scanned_under_other_sources_and_closed(display):
+    display.retroarch = FakeReader(True, make_state("retroarch"), "rom")
+    for name in ("reader", "recomp", "pj64"):
+        setattr(display, name, FakeReader(True, make_state("lighthouse" if name == "reader" else name), "m"))
+        display.retroarch.attach_calls = display.retroarch.close_calls = 0
+        display.poll()
+        assert display.retroarch.attach_calls == 0 and display.retroarch.close_calls == 1, name
+        setattr(display, name, FakeReader())
+    display.poll()
+    assert display.state.source == "retroarch" and display.retroarch.attach_calls == 1
+
+
+def test_retroarch_hints_shown_only_while_waiting(display):
+    display.retroarch = FakeReader(False, None, "")
+    display.retroarch.hint = "netcmd"
+    display.poll()
+    assert display.state is None and display.status == jd.t("status_ra_netcmd", port=55355)
+    display.retroarch.hint = "not_bk"
+    display.poll()
+    assert display.status == jd.t("status_ra_not_bk")
+    display.reader = FakeReader(True, make_state("lighthouse"))
+    display.poll()
+    assert display.status == ""
+    display.reader = FakeReader()
+    display.retroarch.hint = ""
+    display.poll()
+    assert display.status == jd.t("status_waiting")
+
+
+def test_retroarch_key_and_values_dropped_when_lost(display):
+    display.retroarch = FakeReader(True, make_state("retroarch"), "rom")
+    display.poll()
+    assert display.hack_key() == "retroarch:rom"
+    display.retroarch.state = None  # 値が確定する前・ゲームを閉じた
+    display.poll()
+    assert display.state is None and display.hack_key() == "" and display.status == jd.t("status_waiting")
+    display.retroarch.state = make_state("retroarch")
+    display.poll()
+    display.retroarch.read_error = OSError("ra gone")
+    display.poll()
+    assert display.state is None and "ra gone" in display.status and display.retroarch.close_calls == 1

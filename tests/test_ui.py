@@ -21,6 +21,8 @@ class _FakeReader:
     def __init__(self, attached=False, state=None, mode=""):
         self.attached, self.state, self.mode = attached, state, mode
         self.exe = None
+        self.hint = ""
+        self.port = 55355
 
     def attach(self):
         return self.attached
@@ -50,6 +52,7 @@ def display(tmp_path, monkeypatch):
     w = jd.Display()
     w.timer.stop()
     w.reader, w.recomp, w.pj64, w.hack_watcher = _FakeReader(), _FakeReader(), _FakeReader(), _FakeWatcher()
+    w.retroarch = _FakeReader()
     yield w
     w.close()
     w.deleteLater()
