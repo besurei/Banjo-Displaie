@@ -309,7 +309,7 @@ def test_other_n64_game_is_not_bk(env):
     server.status = "GET_STATUS PLAYING nintendo_64,Super Mario 64 (USA),crc32=3ce60709"
     step(clock, reader, server, 10)
     assert reader.hint == ""  # 1 回目は起動の途中かもしれないので、まだ案内しない
-    step(clock, reader, server, 50)
+    step(clock, reader, server, 140)
     assert reader.phase == "idle" and reader.hint == ra.HINT_NOT_BK and server.violations == []
 
 
@@ -324,6 +324,21 @@ def test_booting_game_gets_no_hint_then_connects(env):
         assert reader.hint == ""
     server.mem[:] = real_mem
     assert live(clock, reader, server) is not None
+
+
+def test_booting_ram_size_before_signature_and_names_does_not_show_hint(env):
+    """BK4 は RAM サイズが読めても、署名と名前の表がまだ空のことがある。"""
+    clock, _, make = env
+    server, reader = make(names={lv: f"BK4 STAGE {lv}" for lv in range(1, 12)})
+    ready = bytes(server.mem)
+    server.mem[:] = bytes(RAM8)
+    server.w(rd.RAM_SIZE_ADDR, struct.pack(">I", RAM8))
+    for _ in range(80):
+        assert step(clock, reader, server) is None
+        assert reader.hint == ""
+    server.mem[:] = ready
+    st = live(clock, reader, server)
+    assert len(st.names) == 11 and st.names[1] == "BK4 STAGE 1"
 
 
 def test_booting_signature_before_name_table_waits_for_names(env):

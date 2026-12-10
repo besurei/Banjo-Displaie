@@ -410,7 +410,11 @@ class RetroArchReader:
             self._send(_Ask("table", self.command, TABLE_AT, rd.NAME_TABLE_SIZE))
         elif ask.kind == "table":
             if not looks_like_bk(self.signature_ok, self.size, data):
-                self._not_bk()
+                # BK4 では起動時、RAM サイズだけ先に入り、署名と名前の表がまだ空のことがある。
+                if data == bytes(rd.NAME_TABLE_SIZE) and time.monotonic() - self._pid_seen < BOOT_WAIT:
+                    self._drop("", SEARCH_EVERY)
+                else:
+                    self._not_bk()
                 return
             table = rd.parse_name_table(rd.unswap(data))
             if not table:

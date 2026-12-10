@@ -59,6 +59,7 @@ Banjo Displaie does **not** ship any copyrighted game sprites. Open **Settings �
 | RetroArch | Mupen64Plus-Next / ParallelN64 cores — **needs a one-time setting in RetroArch (see below)** |
 
 - **Compatible ROM**: Banjo-Kazooie (US v1.0) and romhacks based on it only
+- **Unused stages in romhacks**: When playing **BK4: Quest for Kurkoins**, load the ROM, right-click Banjo Displaie, and uncheck `----------------` under **Stages shown**. For single-stage and other small romhacks, use the same menu to hide any stages the hack leaves unused. Banjo Displaie remembers the selection for each emulator and ROM name.
 - **Read-only**: Never writes to the game, emulator, ROM, or save files
 - **LUNA's Project64**: Romhacks that patch game code (such as The Corrupted Jiggys v2.0) are also detected. Counts are shown without maximums. If a hack relocates game data, compare numbers with the pause screen on first use
 - **Troubleshooting**: If it cannot connect, make sure the game/emulator is not running as Administrator
@@ -137,6 +138,7 @@ Notes:
 - **RetroArch**（Mupen64Plus-Next / ParallelN64 コア）— **RetroArch 側で一度だけ設定が必要です（下の「RetroArch で使うとき」）**
 
 - **対応 ROM**: Banjo-Kazooie **US v1.0**、およびそれをベースとした改造版のみ
+- **改造版の未使用ステージ**: **BK4: Quest for Kurkoins** を遊ぶときは、ROM を読み込んだ状態で Banjo Displaie を右クリックし、**「表示するステージ」** から `----------------` のチェックを外してください。単一ステージの改造版や小規模な改造版でも、同じメニューで使われていないステージを隠せます。設定はエミュレーターと ROM 名の組み合わせごとに保存されます。
 - **読み取り専用**: ゲーム・エミュレータ・ROM・セーブデータには一切書き込みを行いません
 - **LUNA's Project64**: ゲームのプログラムを書き換えたハック（The Corrupted Jiggys v2.0 で確認）にも対応。上限は出さず、取った数だけを表示します。データの保存場所まで変えたハックでは数が違う可能性があるので、初回はポーズ画面と見比べてください
 - **つながらないとき**: ゲームやエミュレータを「管理者として実行」している場合は外してください
