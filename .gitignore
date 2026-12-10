@@ -1,0 +1,19 @@
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+settings.json
+layout_cache.json
+banjo_displaie_error.log
+Secrets/
+.pytest_cache/
+build/
+dist/
+*.spec
+extracted_icons/
+icons/
+# Local workspace / internal dev notes (kept locally, excluded from public repo)
+CLAUDE.md
+SPEC.md
+tasks/
+launcher.json

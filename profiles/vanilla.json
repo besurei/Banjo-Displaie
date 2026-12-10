@@ -1,0 +1,21 @@
+{
+  "name": "バンカズ（元のゲーム）",
+  "name_en": "Banjo-Kazooie (Original)",
+  "name_fr": "Banjo-Kazooie (Original)",
+  "name_es": "Banjo-Kazooie (Original)",
+  "name_pt": "Banjo-Kazooie (Original)",
+  "name_de": "Banjo-Kazooie (Original)",
+  "levels": [
+    {"level": 1,  "name": "Mumbo's Mountain"},
+    {"level": 2,  "name": "Treasure Trove Cove"},
+    {"level": 3,  "name": "Clanker's Cavern"},
+    {"level": 4,  "name": "Bubblegloop Swamp"},
+    {"level": 5,  "name": "Freezeezy Peak"},
+    {"level": 7,  "name": "Gobi's Valley"},
+    {"level": 10, "name": "Mad Monster Mansion"},
+    {"level": 9,  "name": "Rusty Bucket Bay"},
+    {"level": 8,  "name": "Click Clock Wood"},
+    {"level": 6,  "name": "Gruntilda's Lair"},
+    {"level": 11, "name": "Spiral Mountain"}
+  ]
+}

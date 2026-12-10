@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>Banjo Displaie overlay</title>
+<link rel="icon" href="data:,">
+<style>
+  html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
+  /* 左上に原寸。表示域より大きいときだけ、縦横比を保って縮める */
+  img { display: block; max-width: 100vw; max-height: 100vh; }
+</style>
+</head>
+<body>
+<script>
+(function () {
+  // OBS で「ローカルファイル」として開いても動くように、絶対の住所で読む
+  var BASE = "http://127.0.0.1:47823";
+  var requested = 0;   // 読み始めた順の番号
+  var shownNo = 0;     // 今出している画像の番号
+  var shown = null;
+  var source = null;
+  var timer = null;
+
+  // 裏で読み終えてから差し替える。あとから届いた古い画像で上書きしない
+  function load(version) {
+    var no = ++requested;
+    var img = new Image();
+    img.alt = "";
+    img.onload = function () {
+      if (no < shownNo) return;
+      shownNo = no;
+      if (shown) shown.replaceWith(img);
+      else document.body.appendChild(img);
+      shown = img;
+    };
+    img.src = BASE + "/overlay.png?v=" + encodeURIComponent(version);
+  }
+
+  // 切れたら約1秒後につなぎ直す。その間は最後の画像を出したままにする
+  function connect() {
+    timer = null;
+    source = new EventSource(BASE + "/events");
+    source.onmessage = function (e) { load(e.data); };
+    source.onerror = function () {
+      source.close();
+      if (timer === null) timer = setTimeout(connect, 1000);
+    };
+  }
+
+  connect();
+})();
+</script>
+</body>
+</html>

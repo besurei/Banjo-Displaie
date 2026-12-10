@@ -1,0 +1,132 @@
+# Banjo Displaie
+
+A real-time collectible tracker overlay for Banjo-Kazooie speedruns, romhacks, and streams.
+
+バンジョーとカズーイの大冒険・改造バンカズ向けのリアルタイム取得状況オーバーレイ（配信向け）
+
+**UI Languages (auto-detected from Windows, English fallback):** English, 日本語, Français, Español, Português (BR), Deutsch
+
+---
+
+## Quick Start (English)
+
+### 1. Download & Launch (No Python Required)
+
+1. Download the latest **`BanjoDisplaie_vX.Y.Z_win64.zip`** from **GitHub Releases**
+2. Extract the entire ZIP into any folder
+3. Double-click **`BanjoDisplaie.exe`**
+   - *Windows SmartScreen note*: Because this open-source app is not code-signed, Windows may show a "Windows protected your PC" warning on first launch. Click **More info** → **Run anyway** if you trust this release (you can also verify the SHA-256 checksum or build from source).
+4. Launch your game — Banjo Displaie connects automatically in real time
+
+### 2. Add to OBS Studio
+
+1. Click **OBS Setup** in the top bar
+2. Follow the 3-step guide shown in the window:
+   - Add a **Browser** source in OBS
+   - Check **Local file**, then click **Copy** to paste the path to `overlay.html`
+   - Enter the **Width** and **Height** shown in the guide
+3. Want to position the overlay before starting the game? Toggle **Sample** in the top bar to show sample collectibles (turns off automatically once a game connects)
+
+### 3. Icons (3 Modes — No Game Assets Bundled)
+
+Banjo Displaie does **not** ship any copyrighted game sprites. Open **Settings → Icons** to choose your preferred icon style:
+
+1. **Built-in original icons (default)**: Original vector icons drawn in code — crisp at any zoom level, no external files needed.
+2. **Game icons (local extraction)**: Click **Import from ROM / bk.o2r…** and select your own Banjo-Kazooie (US v1.0) ROM (`.z64` / `.v64` / `.n64`) or Lighthouse `bk.o2r`. The 8 HUD sprites are extracted locally into `extracted_icons/` (your source file is never modified).
+3. **Custom images**: Assign any PNG / WebP / JPG per collectible, or click **Load Folder…** to load matching filenames (`jiggy`, `note`, `honeycomb`, `jinjo_blue`, `jinjo_green`, `jinjo_orange`, `jinjo_pink`, `jinjo_yellow`). Unset slots fall back to the built-in icons.
+
+### 4. Customize Layout & Stages
+
+- Click **Settings** in the top bar (the right-click menu is also available):
+  - **Display**: Layout mode (Wide / Tall / VTuber), zoom slider, background opacity slider, always on top, and language
+  - **Icons**: Switch between built-in, locally extracted game icons, and custom images
+  - **Stages**: Check/uncheck unused levels for romhacks without closing the menu (saved per romhack)
+  - **Advanced & Help**: Optional Lighthouse settings and troubleshooting tips
+- You can also zoom with `Ctrl+Wheel`, `Ctrl++ / Ctrl+-`, and `Ctrl+0`
+- Whenever you change layout, size, or visible stages, update Width and Height in OBS using the values in **OBS Setup**
+
+### Updating to a Newer Version
+
+- Extract the new ZIP directly over your existing `BanjoDisplaie` folder and overwrite files. Your `settings.json`, `extracted_icons/`, and OBS `overlay.html` path are preserved.
+
+### Supported Platforms
+
+| Platform | Description |
+|---|---|
+| Lighthouse | Banjo-Kazooie PC port |
+| Banjo Recompiled | N64 recompilation |
+| LUNA's Project64 | N64 emulator |
+
+- **Compatible ROM**: Banjo-Kazooie (US v1.0) and romhacks based on it only
+- **Read-only**: Never writes to the game, emulator, ROM, or save files
+- **LUNA's Project64**: Romhacks that patch game code (such as The Corrupted Jiggys v2.0) are also detected. Counts are shown without maximums. If a hack relocates game data, compare numbers with the pause screen on first use
+- **Troubleshooting**: If it cannot connect, make sure the game/emulator is not running as Administrator
+
+---
+
+## 日本語ガイド
+
+### 1. ダウンロードと起動（Python 不要）
+
+1. **GitHub Releases** から最新の **`BanjoDisplaie_vX.Y.Z_win64.zip`** をダウンロードします
+2. ZIP を任意のフォルダに丸ごと展開します
+3. フォルダ内の **`BanjoDisplaie.exe`** をダブルクリックして起動します
+   - *Windows SmartScreen について*: 未署名のオープンソース実行ファイルのため、初回起動時に「Windows によって PC が保護されました」と表示されることがあります。内容をご確認のうえ「**詳細情報**」→「**実行**」で起動してください（SHA-256 の照合やソースからのビルドも可能です）。
+4. 対応するゲームを起動すると、自動で接続してリアルタイムに表示されます
+
+### 2. OBS Studio に重ねる
+
+1. ウィンドウ上部の **「OBS連携」** ボタンをクリックします
+2. 表示されたガイドの手順どおりに OBS へ「ブラウザ」ソースを追加します
+   - **ローカルファイル**にチェック → ガイド上の **「コピー」** ボタンで `overlay.html` のパスを指定
+   - **幅 / 高さ** → ガイドに表示される数値をコピーして入力
+3. ゲーム未起動のまま位置やサイズを合わせたいときは、上部の **「サンプル」** ボタンを押すとダミーの取得状況が表示されます（ゲームに接続すると自動で OFF に戻ります）
+
+### 3. アイコンの切り替え（3 モード・ゲーム素材非同梱）
+
+配布パッケージにはゲーム由来の画像データを一切含んでいません。**「設定 → アイコン」** タブから 3 種類を切り替えられます：
+
+1. **独自アイコン（既定）**: コード描画のオリジナルベクターアイコンを使用します。画像ファイル不要で、どの拡大率でもくっきり表示されます。
+2. **ゲームアイコン（ローカル抽出）**: **「ROM / bk.o2r から取り込む…」** から、手元の Banjo-Kazooie (US v1.0) ROM（`.z64` / `.v64` / `.n64`）または Lighthouse の `bk.o2r` を選ぶと、必要な 8 種のアイコンをアプリフォルダ内の `extracted_icons/` へローカル抽出して表示します（元ファイルは一切変更しません）。
+3. **カスタム画像**: アイテムごとに任意の PNG / WebP / JPG を指定できます。**「フォルダから一括読み込み…」** でファイル名（`jiggy`, `note`, `honeycomb`, `jinjo_blue/green/orange/pink/yellow`）が一致する画像をまとめて読み込むことも可能です（未設定の枠は独自アイコンで補完されます）。
+
+### 4. 見た目やステージを変える
+
+- ウィンドウ上部の **「設定」** ボタンから変更できます（右クリックメニューも引き続き使えます）
+  - **表示・見た目**: 表示モード（横長 / 縦長 / VTuber）、拡大率スライダー、背景の濃さスライダー、いつも手前、言語（6 言語対応）
+  - **アイコン**: 独自アイコン / ローカル抽出ゲームアイコン / カスタム画像の切り替えと管理
+  - **表示するステージ**: 改造版で使わないステージのチェックを連続でオン/オフできます（改造版ごとに自動保存）
+  - **詳細・ヘルプ**: Lighthouse 用の補助設定や、よくある質問を確認できます
+- メイン画面で `Ctrl+ホイール`、`Ctrl+＋／−`、`Ctrl+0` でも大きさを変えられます
+- 表示モードや大きさ、表示するステージを変えたときは、**「OBS連携」** に表示される幅と高さを OBS 側にも入れ直してください
+
+### バージョンアップ方法
+
+- 新しい ZIP を既存の `BanjoDisplaie` フォルダへそのまま上書き展開してください。`settings.json` や抽出済みの `extracted_icons/`、OBS に登録した `overlay.html` のパスはそのまま引き継がれます。
+
+### 対応環境
+
+- **Lighthouse**（バンカズ PC ポート）
+- **Banjo Recompiled**（N64 リコンパイル）
+- **LUNA's Project64**（N64 エミュレータ）
+
+- **対応 ROM**: Banjo-Kazooie **US v1.0**、およびそれをベースとした改造版のみ
+- **読み取り専用**: ゲーム・エミュレータ・ROM・セーブデータには一切書き込みを行いません
+- **LUNA's Project64**: ゲームのプログラムを書き換えたハック（The Corrupted Jiggys v2.0 で確認）にも対応。上限は出さず、取った数だけを表示します。データの保存場所まで変えたハックでは数が違う可能性があるので、初回はポーズ画面と見比べてください
+- **つながらないとき**: ゲームやエミュレータを「管理者として実行」している場合は外してください
+
+---
+
+## For Developers (Running / Building from Source)
+
+- **Requirements**: Windows 10/11, Python 3.11+
+- **Run from source**: Double-click `Jiggy_display.bat` (auto-creates `.venv` and installs PySide6). Uses the exact same icon modes, settings, and `extracted_icons/` folder as the standalone release.
+- **Build standalone EXE & ZIP**: Install `requirements-dev.txt` (`pip install -r requirements-dev.txt`) and run `build.bat` (outputs `dist/BanjoDisplaie/` and `dist/BanjoDisplaie_v<VERSION>_win64.zip` + `.sha256`).
+
+## Credits & Third-Party Licenses
+
+See `THIRD_PARTY_LICENSES.txt`.
+
+## License
+
+MIT — see `LICENSE`.

@@ -1,0 +1,28 @@
+Banjo Displaie — Third-Party Licenses & Credits
+===============================================
+
+Banjo Displaie itself is licensed under the MIT License (see LICENSE).
+No copyrighted game assets (sprites, ROM data, or audio) are bundled with this
+distribution.
+
+1. PySide6 / Qt for Python (runtime dependency)
+   - License: GNU Lesser General Public License v3.0 (LGPL-3.0)
+   - Copyright: The Qt Company Ltd. and contributors
+   - Distribution note: Banjo Displaie is distributed in --onedir layout with
+     Qt shared libraries dynamically linked in the `_internal/` folder so users
+     can inspect or replace the Qt libraries in accordance with LGPL-3.0.
+   - License text & source: https://www.qt.io/licensing/ / https://www.gnu.org/licenses/lgpl-3.0.html
+
+2. Application Icon (`icon_256.png` / executable icon)
+   - Based on the jigsaw piece icon by Lorc (https://game-icons.net)
+   - License: Creative Commons Attribution 3.0 Unported (CC BY 3.0)
+   - License text: https://creativecommons.org/licenses/by/3.0/
+
+3. Python Standard Library & Runtime (CPython)
+   - License: Python Software Foundation License Version 2 (PSF-2.0)
+   - https://docs.python.org/3/license.html
+
+4. Build / Dev-only tools (not bundled at runtime)
+   - PyInstaller (GPL-2.0 with Bootloader Exception)
+   - Pillow (HPND License) — used only at build time to generate `.ico`
+   - pytest (MIT License)

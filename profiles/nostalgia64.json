@@ -1,0 +1,17 @@
+{
+  "name": "Nostalgia 64",
+  "_note": "ステージ名は未確認。遊びながら書き換える。level はゲーム内部のステージ番号（1〜11）",
+  "levels": [
+    {"level": 1,  "name": "World 1"},
+    {"level": 2,  "name": "World 2"},
+    {"level": 3,  "name": "World 3"},
+    {"level": 4,  "name": "World 4"},
+    {"level": 5,  "name": "World 5"},
+    {"level": 7,  "name": "World 6"},
+    {"level": 10, "name": "World 7"},
+    {"level": 9,  "name": "World 8"},
+    {"level": 8,  "name": "World 9"},
+    {"level": 6,  "name": "Hub"},
+    {"level": 11, "name": "Start"}
+  ]
+}
