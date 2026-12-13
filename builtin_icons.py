@@ -461,8 +461,52 @@ def render_jinjo(color_name: str, size: int = BUILTIN_SIZE) -> QImage:
     return img
 
 
+def render_token(size: int = BUILTIN_SIZE) -> QImage:
+    """Mumbo Token（マジックドクロ）: 骨色の頭蓋と、角張ったあご。"""
+    img = _new_canvas(size)
+    p = QPainter(img)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    s = size / 128.0
+    p.scale(s, s)
+
+    cranium = QPainterPath()
+    cranium.addEllipse(QPointF(64.0, 56.0), 52.0, 46.0)
+    jaw = QPainterPath()
+    jaw.addRoundedRect(QRectF(38.0, 78.0, 52.0, 40.0), 10.0, 10.0)
+    body = cranium.united(jaw).simplified()
+
+    p.setPen(QPen(_OUTLINE, 10.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawPath(body)
+    grad = QRadialGradient(QPointF(48.0, 38.0), 92.0)
+    grad.setColorAt(0.0, QColor("#ffffff"))
+    grad.setColorAt(0.55, QColor("#ece3cc"))
+    grad.setColorAt(1.0, QColor("#b9ab8a"))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(grad)
+    p.drawPath(body)
+
+    # 眼窩・鼻・歯の切れ目（小さく表示しても形が分かるように大きめ）
+    p.setBrush(_OUTLINE)
+    p.drawEllipse(QPointF(43.0, 60.0), 15.0, 17.0)
+    p.drawEllipse(QPointF(85.0, 60.0), 15.0, 17.0)
+    nose = QPainterPath(QPointF(64.0, 72.0))
+    nose.lineTo(72.0, 87.0)
+    nose.lineTo(56.0, 87.0)
+    nose.closeSubpath()
+    p.drawPath(nose)
+    p.setPen(QPen(_OUTLINE, 6.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    for x in (53.0, 64.0, 75.0):
+        p.drawLine(QPointF(x, 101.0), QPointF(x, 115.0))
+
+    p.end()
+    return img
+
+
 def render_builtin_icon(name: str, size: int = BUILTIN_SIZE) -> QImage:
-    """指定名（jiggy / note / honeycomb / jinjo_*）の独自ベクターアイコンを QImage で返す。"""
+    """指定名（jiggy / note / honeycomb / token / jinjo_*）の独自ベクターアイコンを QImage で返す。"""
+    if name == "token":
+        return render_token(size)
     if name == "jiggy":
         return render_jiggy(size)
     if name == "note":
@@ -477,11 +521,12 @@ def render_builtin_icon(name: str, size: int = BUILTIN_SIZE) -> QImage:
 
 
 def render_all_builtin_icons(size: int = BUILTIN_SIZE) -> dict[str, QImage]:
-    """全 8 種の独自アイコンを生成して辞書で返す。"""
+    """全 9 種の独自アイコンを生成して辞書で返す。"""
     names = (
         "jiggy",
         "note",
         "honeycomb",
+        "token",
         "jinjo_blue",
         "jinjo_green",
         "jinjo_orange",

@@ -18,6 +18,13 @@ A real-time collectible tracker overlay for Banjo-Kazooie speedruns, romhacks, a
    - *Windows SmartScreen note*: Because this open-source app is not code-signed, Windows may show a "Windows protected your PC" warning on first launch. Click **More info** → **Run anyway** if you trust this release (you can also verify the SHA-256 checksum or build from source).
 4. Launch your game — Banjo Displaie connects automatically in real time
 
+### Counts and colours
+
+- Every number is the **collected count only**. There is no `collected/maximum` display
+- **White** = not complete yet. **Yellow** = complete
+- The same rule applies to each level and to the totals at the top (Jiggies, Notes, Honeycombs)
+- When Banjo Displaie cannot tell the maximum (for example, a romhack on Banjo Recompiled), the number stays white
+
 ### 2. Add to OBS Studio
 
 1. Click **OBS Setup** in the top bar
@@ -32,8 +39,8 @@ A real-time collectible tracker overlay for Banjo-Kazooie speedruns, romhacks, a
 Banjo Displaie does **not** ship any copyrighted game sprites. Open **Settings → Icons** to choose your preferred icon style:
 
 1. **Built-in original icons (default)**: Original vector icons drawn in code — crisp at any zoom level, no external files needed.
-2. **Game icons (local extraction)**: Click **Import from ROM / bk.o2r…** and select your own Banjo-Kazooie (US v1.0) ROM (`.z64` / `.v64` / `.n64`) or Lighthouse `bk.o2r`. The 8 HUD sprites are extracted locally into `extracted_icons/` (your source file is never modified).
-3. **Custom images**: Assign any PNG / WebP / JPG per collectible, or click **Load Folder…** to load matching filenames (`jiggy`, `note`, `honeycomb`, `jinjo_blue`, `jinjo_green`, `jinjo_orange`, `jinjo_pink`, `jinjo_yellow`). Unset slots fall back to the built-in icons.
+2. **Game icons (local extraction)**: Click **Import from ROM / bk.o2r…** and select your own Banjo-Kazooie (US v1.0) ROM (`.z64` / `.v64` / `.n64`) or Lighthouse `bk.o2r`. The HUD sprites (including the Mumbo Token) are extracted locally into `extracted_icons/` (your source file is never modified). If you imported icons with an earlier version, only the Mumbo Token stays built-in until you import again.
+3. **Custom images**: Assign any PNG / WebP / JPG per collectible, or click **Load Folder…** to load matching filenames (`jiggy`, `note`, `honeycomb`, `token`, `jinjo_blue`, `jinjo_green`, `jinjo_orange`, `jinjo_pink`, `jinjo_yellow`). Unset slots fall back to the built-in icons.
 
 ### 4. Customize Layout & Stages
 
@@ -61,7 +68,8 @@ Banjo Displaie does **not** ship any copyrighted game sprites. Open **Settings �
 - **Compatible ROM**: Banjo-Kazooie (US v1.0) and romhacks based on it only
 - **Unused stages in romhacks**: When playing **BK4: Quest for Kurkoins**, load the ROM, right-click Banjo Displaie, and uncheck `----------------` under **Stages shown**. For single-stage and other small romhacks, use the same menu to hide any stages the hack leaves unused. Banjo Displaie remembers the selection for each emulator and ROM name.
 - **Read-only**: Never writes to the game, emulator, ROM, or save files
-- **LUNA's Project64**: Romhacks that patch game code (such as The Corrupted Jiggys v2.0) are also detected. Counts are shown without maximums. If a hack relocates game data, compare numbers with the pause screen on first use
+- **LUNA's Project64**: Romhacks that patch game code (such as The Corrupted Jiggys v2.0) are also detected. If a hack relocates game data, compare numbers with the pause screen on first use
+- **Per-level maximums (LUNA's Project64 and RetroArch)**: The maximums for Notes, Jiggies and Honeycombs are read from the game's own pause screen code, and used only when the game's count matches the one Banjo Displaie counted. The maximums are used to decide the colour (see **Counts and colours**) and how many honeycomb icons to show. Hacks that add **Mumbo Tokens** to the pause screen (such as BK4) also get a skull count
 - **Troubleshooting**: If it cannot connect, make sure the game/emulator is not running as Administrator
 
 ### RetroArch (extra setup required)
@@ -84,7 +92,7 @@ Notes:
 
 - **Read-only**: Banjo Displaie only sends read commands (`GET_STATUS`, `READ_CORE_MEMORY`, `READ_CORE_RAM`). In RetroArch 1.22.2, reading memory does not turn off RetroAchievements hardcore mode
 - **Network safety**: While Network Commands is on, RetroArch accepts commands from your local network, not only from your PC. If Windows Firewall asks about RetroArch, you can choose **not** to allow it. Banjo Displaie talks to RetroArch inside your PC, so it still works. Turn Network Commands off again when you no longer need it
-- **Counts without maximums**: As with Project64, Banjo Displaie cannot tell an unmodified ROM from a hack, so it shows counts without maximums. Hidden stages are saved per ROM name
+- **Maximums**: Same as Project64 — per-level maximums are used only when they can be read from the game's pause screen code and the counts match. Hidden stages are saved per ROM name
 - **Save states and rewind**: The numbers follow save states and rewind. One limitation: the Jinjo colors remembered for *other* stages can still show colors from before the state was loaded, until you enter that stage again
 - **Parallel Launcher** runs its own copy of RetroArch (ParallelN64 core). Reading from it is confirmed. It is **not** confirmed whether Parallel Launcher keeps the Network Commands setting between launches. Open the RetroArch menu during play (F1 by default) to change it
 
@@ -100,6 +108,13 @@ Notes:
    - *Windows SmartScreen について*: 未署名のオープンソース実行ファイルのため、初回起動時に「Windows によって PC が保護されました」と表示されることがあります。内容をご確認のうえ「**詳細情報**」→「**実行**」で起動してください（SHA-256 の照合やソースからのビルドも可能です）。
 4. 対応するゲームを起動すると、自動で接続してリアルタイムに表示されます
 
+### 数と色の見方
+
+- どの数字も **取った数だけ** を出します。「取得/上限」の表示はありません
+- **白** = まだそろっていない、**黄色** = そろった（コンプリート）
+- ステージごとの数も、上の合計（ジグソー・オンプ・ハニカム）も同じ決まりです
+- 上限が分からないとき（Banjo Recompiled の改造版など）は、白のままです
+
 ### 2. OBS Studio に重ねる
 
 1. ウィンドウ上部の **「OBS連携」** ボタンをクリックします
@@ -113,8 +128,8 @@ Notes:
 配布パッケージにはゲーム由来の画像データを一切含んでいません。**「設定 → アイコン」** タブから 3 種類を切り替えられます：
 
 1. **独自アイコン（既定）**: コード描画のオリジナルベクターアイコンを使用します。画像ファイル不要で、どの拡大率でもくっきり表示されます。
-2. **ゲームアイコン（ローカル抽出）**: **「ROM / bk.o2r から取り込む…」** から、手元の Banjo-Kazooie (US v1.0) ROM（`.z64` / `.v64` / `.n64`）または Lighthouse の `bk.o2r` を選ぶと、必要な 8 種のアイコンをアプリフォルダ内の `extracted_icons/` へローカル抽出して表示します（元ファイルは一切変更しません）。
-3. **カスタム画像**: アイテムごとに任意の PNG / WebP / JPG を指定できます。**「フォルダから一括読み込み…」** でファイル名（`jiggy`, `note`, `honeycomb`, `jinjo_blue/green/orange/pink/yellow`）が一致する画像をまとめて読み込むことも可能です（未設定の枠は独自アイコンで補完されます）。
+2. **ゲームアイコン（ローカル抽出）**: **「ROM / bk.o2r から取り込む…」** から、手元の Banjo-Kazooie (US v1.0) ROM（`.z64` / `.v64` / `.n64`）または Lighthouse の `bk.o2r` を選ぶと、必要なアイコン（マンボトークンを含む）をアプリフォルダ内の `extracted_icons/` へローカル抽出して表示します（元ファイルは一切変更しません）。以前の版で取り込んだ場合は、もう一度取り込むまでマンボトークンだけ独自アイコンになります。
+3. **カスタム画像**: アイテムごとに任意の PNG / WebP / JPG を指定できます。**「フォルダから一括読み込み…」** でファイル名（`jiggy`, `note`, `honeycomb`, `token`, `jinjo_blue/green/orange/pink/yellow`）が一致する画像をまとめて読み込むことも可能です（未設定の枠は独自アイコンで補完されます）。
 
 ### 4. 見た目やステージを変える
 
@@ -140,7 +155,8 @@ Notes:
 - **対応 ROM**: Banjo-Kazooie **US v1.0**、およびそれをベースとした改造版のみ
 - **改造版の未使用ステージ**: **BK4: Quest for Kurkoins** を遊ぶときは、ROM を読み込んだ状態で Banjo Displaie を右クリックし、**「表示するステージ」** から `----------------` のチェックを外してください。単一ステージの改造版や小規模な改造版でも、同じメニューで使われていないステージを隠せます。設定はエミュレーターと ROM 名の組み合わせごとに保存されます。
 - **読み取り専用**: ゲーム・エミュレータ・ROM・セーブデータには一切書き込みを行いません
-- **LUNA's Project64**: ゲームのプログラムを書き換えたハック（The Corrupted Jiggys v2.0 で確認）にも対応。上限は出さず、取った数だけを表示します。データの保存場所まで変えたハックでは数が違う可能性があるので、初回はポーズ画面と見比べてください
+- **LUNA's Project64**: ゲームのプログラムを書き換えたハック（The Corrupted Jiggys v2.0 で確認）にも対応。データの保存場所まで変えたハックでは数が違う可能性があるので、初回はポーズ画面と見比べてください
+- **ステージ別の上限（LUNA's Project64 と RetroArch）**: オンプ・ジグソー・ハニカムの上限は、ゲームのポーズ画面の処理から読みます。ゲームが数えた取得数と Banjo Displaie の数が合うときだけ使います。上限は、色の判定（上の「数と色の見方」）とハニカムのアイコンの数に使います。ポーズ画面に **マンボトークン** がある改造版（BK4 など）では、マンボトークンの数も出ます
 - **つながらないとき**: ゲームやエミュレータを「管理者として実行」している場合は外してください
 
 ### RetroArch で使うとき（追加の設定が必要）
@@ -163,7 +179,7 @@ Notes:
 
 - **読むだけ**: 送るのは読み出しの命令（`GET_STATUS`、`READ_CORE_MEMORY`、`READ_CORE_RAM`）だけです。RetroArch 1.22.2 では、メモリを読んでも RetroAchievements のハードコアモードは解除されません
 - **ネットワークの安全**: ネットワークコマンドがオンの間、RetroArch はこの PC だけでなく、同じネットワークのほかの機器からの命令も受け付けます。Windows ファイアウォールが RetroArch について聞いてきたら、**許可しなくて大丈夫です**（Banjo Displaie は PC の中だけで話すので、そのまま使えます）。使わないときは、ネットワークコマンドをオフに戻してください
-- **上限は出しません**: Project64 と同じく、無改造か改造版かを見分けられないので、取った数だけを出します。隠したステージは ROM の名前ごとに保存されます
+- **上限**: Project64 と同じく、ゲームのポーズ画面の処理から読めて、数が合うときだけ使います。隠したステージは ROM の名前ごとに保存されます
 - **ステートセーブ・巻き戻し**: 数はステートのロードや巻き戻しに合わせて変わります。ひとつだけ限界があり、今いない別のステージのジンジョーの色は、ロード前の色が残ることがあります（そのステージに入り直すと正しくなります）
 - **Parallel Launcher** は中に専用の RetroArch（ParallelN64 コア）を持っています。読み取りは確認済みです。ただ、Parallel Launcher がネットワークコマンドの設定を次の起動まで保つかは**未確認**です。設定は遊んでいる最中に RetroArch のメニュー（既定は F1）から変えられます
 

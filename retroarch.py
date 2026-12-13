@@ -18,6 +18,7 @@ import time
 from dataclasses import dataclass, replace
 
 import bkdata
+import limits
 import recomp
 import recomp_data as rd
 
@@ -35,6 +36,7 @@ BOOT_WAIT = 5.0       # RetroArch を見つけてから、返事が無くても�
 NO_REPLY_RETRY = 3.0  # 返事が無かったあと、次に聞くまで
 NOT_BK_RETRY = 2.0    # バンカズでなかったあと、次に聞くまで
 STATUS_EVERY = 1.0    # 遊んでいる間に GET_STATUS で ROM の差し替えを見る間隔
+WATCH_EVERY = 5       # まとめ読み何回ごとに、上限の見張りを 1 範囲読み直すか
 RAM_SIZES = (0x400000, 0x800000)
 SIZE_AT = rd.RAM_SIZE_ADDR - rd.KSEG0
 SIG_AT = rd.SIG_OFFSET
@@ -169,14 +171,14 @@ class UdpLink:
 # ------------------------------------------------------------------ 読み取り
 @dataclass
 class _Ask:
-    kind: str          # "status" / "size" / "sig" / "table" / "name" / "hook_span" / "hook_page" / "block"
+    kind: str          # status / size / sig / table / name / hook_span / hook_page / block / limit_page / watch
     command: str
     offset: int = 0
     n: int = 0
     level: int = 0     # kind == "name" のとき
     skip: int = 0      # そろえた開始から、欲しい所までのバイト数
     want: int = 0      # 欲しいバイト数
-    page: int = 0      # kind == "hook_page" のとき（N64 仮想アドレス）
+    page: int = 0      # kind == "hook_page" / "limit_page" / "watch" のとき（N64 仮想アドレス）
     sent: float = 0.0
     retried: bool = False
 
@@ -229,6 +231,9 @@ class RetroArchReader:
         self._last_ok = 0.0
         self._last_status = 0.0
         self._filter.reset()
+        self._limits = limits.Tracker()  # ステージ別の上限と Mumbo Token
+        self._blocks = 0                 # 見張りを挟む間隔を数える
+        self._watch_next = 0
 
     # ---- 外から使うもの
     def close(self):
@@ -457,6 +462,12 @@ class RetroArchReader:
             self._step_hooks()
         elif ask.kind == "block":
             self._on_block(data)
+        elif ask.kind == "limit_page":
+            self._limits.pages[ask.page] = rd.unswap(data)
+            self._send(self._next_live())
+        elif ask.kind == "watch":
+            self._limits.check(ask.page, rd.n64_slice(data, ask.skip, ask.want))
+            self._send(self._next_live())
 
     def _next_name(self):
         """名前を1つずつ読む。読み終えたら集計フックの確認へ。"""
@@ -534,10 +545,38 @@ class RetroArchReader:
         return _Ask("block", self.command, BLOCK_AT, rd.BLOCK_SIZE)
 
     def _on_block(self, block: bytes):
-        st = rd.decode(block, None, jiggy_map=self.jiggy_map, honeycomb_map=self.honeycomb_map)
+        st = rd.decode(block, None, jiggy_map=self.jiggy_map, honeycomb_map=self.honeycomb_map,
+                       limits=self._limits.adopted)
         if st is not None:
             st.source = "retroarch"
+        side = self._limit_ask(st, block)
         if self._filter.push(st) is st and st is not None:
             # 名前は写しに足す（フィルタが持つ値は、次の読みと比べるので変えない）
             self._state = replace(st, names=dict(self.names))
-        self._send(self._next_live())
+        ask = self._next_live()
+        if side is not None and ask.kind == "block":  # まとめ読みの合間に 1 つだけ挟む
+            ask = side
+        self._send(ask)
+
+    def _limit_ask(self, st: bkdata.GameState | None, block: bytes) -> _Ask | None:
+        """上限の照合を進め、次に挟みたい読み（足りないページ・見張り）を返す。"""
+        self._blocks += 1
+        now = time.monotonic()
+        try:
+            self._limits.step(st, block, self.size, now)
+        except rd.MissingPageError as need:
+            rng = clamp_read(need.page - rd.KSEG0, rd.HOOK_PAGE_SIZE, self.size)
+            if rng is None or len(self._limits.pages) >= rd.HOOK_MAX_PAGES:
+                self._limits.give_up(now)
+                return None
+            return _Ask("limit_page", self.command, *rng, page=need.page)
+        watch = self._limits.watch
+        if not watch or self._blocks % WATCH_EVERY:
+            return None
+        addr, old = watch[self._watch_next % len(watch)]
+        self._watch_next += 1
+        offset = addr - rd.KSEG0
+        rng = clamp_read(offset, len(old), self.size)
+        if rng is None:
+            return None
+        return _Ask("watch", self.command, *rng, skip=offset - rng[0], want=len(old), page=addr)

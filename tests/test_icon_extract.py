@@ -150,3 +150,14 @@ def test_real_rom_and_o2r_match_byte_for_byte(tmp_path: Path):
     pngs_v64 = icon_extract.extract_pngs_from_rom_bytes(bytes(v64))
     for name in icon_extract.ICON_NAMES:
         assert pngs_v64[name] == (rom_dir / f"{name}.png").read_bytes()
+
+
+def test_token_is_optional(tmp_path: Path):
+    """ドクロが取れない元でも他の 8 種は取り込め、8 枚だけの extracted_icons も「抽出済み」のまま。"""
+    o2r = tmp_path / "bk.o2r"
+    _make_fake_o2r(o2r, omit="token")
+    out_dir = tmp_path / "icons"
+    res = icon_extract.extract_icons_to_dir(o2r, out_dir)
+    assert "token" not in res.written and len(res.written) == 8
+    assert icon_extract.has_extracted_icons(out_dir)
+    assert "token" in icon_extract.ICON_NAMES

@@ -18,6 +18,8 @@ SIGNATURE = struct.pack("<3I", 0x3C028038, 0x03E00008, 0x90423301)
 
 ADDR_JIGGY = 0x803832C0       # 13 バイト
 ADDR_HONEYCOMB = 0x803832E0   # 3 バイト
+ADDR_MUMBO = 0x803832F0       # 16 バイト: Mumbo Token（マジックドクロ）の取得ビット
+MUMBO_SIZE = 16
 ADDR_LEVEL = 0x80383301       # u8
 ADDR_MAP = 0x803835D4         # s32: 今のマップ番号（ファイル選択の見分けにだけ使う）
 ADDR_ITEMS = 0x80385F30       # s32 x 0x2C
@@ -109,6 +111,7 @@ def decode(
     jinjo_retention: bytes | None,
     jiggy_map: dict[int, list[int]] | None = None,
     honeycomb_map: dict[int, list[int]] | None = None,
+    limits: object | None = None,
 ) -> bkdata.GameState | None:
     """まとめ読み（BLOCK_ADDR から BLOCK_SIZE バイト、ホストの並び）を GameState にする。
 
@@ -125,7 +128,8 @@ def decode(
     items = list(struct.unpack(f">{bkdata.ITEM_COUNT}i", at(ADDR_ITEMS, 4 * bkdata.ITEM_COUNT)))
     st = bkdata.from_raw(at(ADDR_JIGGY, 13), at(ADDR_HONEYCOMB, 3), at(ADDR_NOTES, 14),
                          items, level, jinjo_retention,
-                         jiggy_map=jiggy_map, honeycomb_map=honeycomb_map)
+                         jiggy_map=jiggy_map, honeycomb_map=honeycomb_map,
+                         limits=limits, mumbo_bytes=at(ADDR_MUMBO, MUMBO_SIZE))
     st.source = "recomp"
     # ファイル選択中の level は 13 ではなく 11 のことがある。マップ番号は 0x91 だけを使う
     # （ほかの値は MAP_TO_LEVEL に無いことがあり、入れると数字が消える）
@@ -195,19 +199,44 @@ def trace_collectible_ids(
     target_fn: int,
     ram_size: int = 0x800000,
     max_steps: int = HOOK_MAX_STEPS,
+    reads: set[int] | None = None,
 ) -> list[int] | None:
     """フックされた集計関数をサンドボックス実行し、target_fn(id) に渡された ID 一覧を返す。
 
     pages に無い RAM ページが必要になったら MissingPageError(page) を投げる。
     未対応命令・範囲外参照・ステップ超過などの異常時は None（元のゲームの式へフォールバック）。
     """
+    got = run_function(pages, entry, (level,), target_fn, ram_size, max_steps, reads=reads)
+    return None if got is None else got[0]
+
+
+def run_function(
+    pages: dict[int, bytes],
+    entry: int,
+    args: tuple[int, ...],
+    target_fn: int | None = None,
+    ram_size: int = 0x800000,
+    max_steps: int = HOOK_MAX_STEPS,
+    overlay: tuple[int, bytes] | None = None,
+    seed: dict[int, int] | None = None,
+    reads: set[int] | None = None,
+) -> tuple[list[int], dict[int, int]] | None:
+    """MIPS の関数を 1 回だけサンドボックス実行する。(横取りした ID, 書き込んだバイト) を返す。異常時は None。
+
+    target_fn を指定すると、その呼び出しは実行せず $a0 を控えて $v0 = 1 で戻る。None なら全部実行する。
+    overlay は (N64 住所, N64 並びのバイト列) で、pages より先に使う（変わるデータを同じ回の読みに揃える）。
+    seed は最初から書き込み済みにするバイト、reads には pages から読んだ住所が入る。
+    """
     ram_end = KSEG0 + ram_size
-    writes: dict[int, int] = {}
+    writes: dict[int, int] = dict(seed or {})
+    over_at, over = overlay if overlay is not None else (0, b"")
 
     def get_byte(va: int) -> int:
         va &= 0xFFFFFFFF
         if va in writes:
             return writes[va]
+        if over_at <= va < over_at + len(over):
+            return over[va - over_at]
         if not (KSEG0 <= va < ram_end):
             raise ValueError("out of range")
         page = va & ~(HOOK_PAGE_SIZE - 1)
@@ -217,6 +246,8 @@ def trace_collectible_ids(
         off = va - page
         if off >= len(data):
             raise ValueError("short page")
+        if reads is not None:
+            reads.add(va)
         return data[off]
 
     def u16(va: int) -> int:
@@ -240,7 +271,8 @@ def trace_collectible_ids(
         w8(va + 3, val)
 
     regs = [0] * 32
-    regs[4] = level & 0xFFFFFFFF  # $a0 = level
+    for i, value in enumerate(args[:4]):  # $a0..$a3
+        regs[4 + i] = value & 0xFFFFFFFF
     regs[29] = _STACK_INIT        # $sp
     regs[31] = _SENTINEL_RA       # $ra
     hi = lo = 0
@@ -407,7 +439,7 @@ def trace_collectible_ids(
     try:
         for _ in range(max_steps):
             if pc == _SENTINEL_RA:
-                return ids
+                return ids, writes
             if pc == target_fn:
                 ids.append(_s32(regs[4]))
                 regs[2] = 1  # $v0 = 1（取得済みとして次の項目へ進める）
@@ -433,6 +465,7 @@ def resolve_level_map(
     target_fn: int,
     max_id: int,
     ram_size: int = 0x800000,
+    reads: set[int] | None = None,
 ) -> dict[int, list[int]] | None:
     """全ステージ（1..11）の割り当て ID 表を解決する。不足ページがあれば MissingPageError。
 
@@ -440,7 +473,7 @@ def resolve_level_map(
     """
     out: dict[int, list[int]] = {}
     for lv in bkdata.LEVEL_IDS:
-        ids = trace_collectible_ids(pages, entry, lv, target_fn, ram_size=ram_size)
+        ids = trace_collectible_ids(pages, entry, lv, target_fn, ram_size=ram_size, reads=reads)
         if ids is None:
             return None
         if any(not (1 <= i <= max_id) for i in ids):

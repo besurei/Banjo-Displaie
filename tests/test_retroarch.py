@@ -577,3 +577,40 @@ def test_bk4_late_hook_detected_after_live(env):
             after = st
             break
     assert after is not None and after.levels[9].jiggy_count == 0 and server.violations == []
+
+
+def test_stage_limits_interleaved_with_block_reads_and_dropped_on_change(env):
+    from test_limits import build
+
+    clock, _proc, make = env
+    server, reader = make()
+    ram = build()
+
+    def copy(*pages):
+        for page in pages:
+            off = page - rd.KSEG0
+            server.w(page, bytes(ram[off:off + 0x1000]))
+
+    copy(0x80311000, 0x80321000, 0x80400000, 0x80401000)
+    server.set_level(1, -1)
+    live(clock, reader, server)
+    st = step(clock, reader, server, 60)
+    assert st.levels[1].note_limit == 125 and st.levels[1].jiggy_limit == 10
+    assert st.levels[1].token_ids == [1, 2, 9]
+    block_cmd = f"{reader.command} {ra.BLOCK_AT:X} {rd.BLOCK_SIZE}"
+    sent = server.commands
+    pages = [i for i, c in enumerate(sent) if c.endswith(" 4096")]
+    assert pages and all(sent[i - 1] == block_cmd for i in pages)  # 続けてページを読まない
+
+    struct.pack_into(">I", ram, 0x80400100 - rd.KSEG0 + 16, 0x240A0064)  # li $t2, 100
+    copy(0x80400000)
+    st = step(clock, reader, server, 120)
+    assert st.levels[1].note_limit == 100
+
+    server.status = "GET_STATUS PLAYING nintendo_64,Other Hack,crc32=1"  # ROM の差し替え
+    copy_zero = bytes(0x1000)
+    server.w(0x80311000, copy_zero)
+    step(clock, reader, server, 40)
+    st = live(clock, reader, server)
+    assert st.levels[1].note_limit is None and st.levels[1].token_ids == []
+    assert server.violations == []

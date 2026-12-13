@@ -40,7 +40,7 @@ from recomp import RecompReader
 from recomp_data import MAP_FILE_SELECT
 from ui_dialogs import ObsGuideDialog, SettingsDialog
 
-APP_VERSION = "1.1.3"
+APP_VERSION = "1.2.0"
 RECOMP_ERROR_HOLD = 1.5  # 秒。検索は1秒に1回なので、その間もエラーを出したままにする（ちらつき防止）
 # 読むだけの素材（profiles 等）。exe（PyInstaller）では展開先、開発中はこのフォルダ
 HERE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
@@ -104,9 +104,9 @@ CUSTOM_ICON_EXTS = (".png", ".webp", ".jpg", ".jpeg", ".bmp", ".gif")
 PLATE_RGB = "#000000"  # 「背景の濃さ」で敷く板の色
 JINJO_RGB = {"blue": "#3f7dff", "green": "#24a148", "orange": "#ff8a1f",
              "pink": "#ff6fb8", "yellow": "#ffd21f"}
-JIGGY_RGB = "#ffc61a"
+JIGGY_RGB = "#ffc61a"        # そろった数の色（ステージ別と上の合計で共通。途中は白）
 HONEY_RGB = "#ffb000"
-NOTE_RGB = "#ff5a3c"
+JIG_COL = 92                 # 横長のジグソーの欄の幅（取った数だけなので狭い）
 POLL_MS = 100
 POLL_MS_ACTIVE = 50  # 実ゲーム接続中は 50ms 周期にして取得→表示の応答性を高める
 SAVE_DEBOUNCE_MS = 250
@@ -130,6 +130,30 @@ TALL_FOOT = 42               # 状態の2行
 CARD_W, CARD_H = 240, 100    # VTuber のカード（2列）
 VT_HEAD, VT_FOOT = 64, 42
 STATUS_LINE = 16             # 状態の行の送り（縦長・VTuber）
+MAX_HONEYCOMB_ICONS = 6      # 上限に合わせて灰色を足すのは、この数まで（行に入る数）
+
+
+def total_colors(st: bkdata.GameState, rows: list[int]) -> list[str]:
+    """上の合計（ジグソー, オンプ, ハニカム）の字の色。そろったら黄色、途中は白。"""
+    return [JIGGY_RGB if full else "#ffffff" for full in st.totals_full(rows)]
+
+
+def honeycomb_icons(ls: bkdata.LevelState) -> list[bool]:
+    """ハニカムの絵の並び。上限が割り当ての数より多いときは、足りない分を灰色で足す。
+
+    割り当てが無いステージには足さない（元のゲームの砦のように、置いていない所がある）。
+    """
+    got = list(ls.honeycombs)
+    limit = ls.honeycomb_limit
+    if got and limit and len(got) < limit <= MAX_HONEYCOMB_ICONS:
+        got += [False] * (limit - len(got))
+    return got
+
+
+def token_label(ls: bkdata.LevelState) -> tuple[str, bool]:
+    """ステージの Mumbo Token の (出す文字, そろったか)。出すのは取った数だけ。"""
+    got = sum(ls.tokens)
+    return f"{got}", got >= len(ls.token_ids)
 
 
 def log_error(text: str) -> None:
@@ -313,7 +337,7 @@ def load_icons(
     custom_icons: dict[str, str] | None = None,
     extracted_dir: Path | None = None,
 ) -> dict[str, QPixmap]:
-    """アイコン 3 モード（builtin / rom / custom）に従って 8 種＋_dim を用意する。
+    """アイコン 3 モード（builtin / rom / custom）に従って 9 種＋_dim を用意する。
 
     どのモードでも欠けた枠は独自ベクターアイコン（builtin）で補完するため、表示崩れしない。
     """
@@ -891,7 +915,26 @@ class Display(QWidget):
         """縦長で2段にするステージか。状態の有無で画像の高さが変わらないように、主にステージの種類で決める。"""
         st = self.display_state()
         ls = st.levels.get(level) if st else None
-        return level != 6 or bool(ls and (ls.notes is not None or ls.honeycombs or ls.jinjos is not None))
+        if level != 6 or bool(ls and (ls.notes is not None or ls.honeycombs or ls.jinjos is not None)):
+            return True
+        # ドクロしか増えないステージは、名前の横に空きがあれば1段のまま（全体の高さを変えない）
+        name_w = QFontMetricsF(self._font(22)).horizontalAdvance(self.level_name(level))
+        return bool(ls and ls.token_ids) and name_w > self.z(250)
+
+    def _wide_columns(self) -> tuple[float, float, float]:
+        """横長の (オンプ, ハニカム, ドクロ) の欄の幅。ドクロが無ければ (110, 100, 0) で、これまでと同じ。
+
+        ドクロがあるときは、幅が広がりすぎないようにオンプとハニカムの欄を文字の分だけに詰める。
+        数は取っている間に増えるので、出る最大の桁（オンプは 3 桁）で測る。
+        """
+        st = self.display_state()
+        totals = [len(st.levels[lv].token_ids) for lv in self.rows() if st and lv in st.levels]
+        if not any(totals):
+            return self.z(110), self.z(100), 0.0
+        fm = QFontMetricsF(self._font(24))
+        note_col = self.z(24) + fm.horizontalAdvance("888") + self.z(18)
+        token_col = self.z(26) + fm.horizontalAdvance("8" * len(str(max(totals)))) + self.z(18)
+        return note_col, self.z(68), token_col
 
     def content_size(self) -> QSize:
         """中身の大きさ（画素）。OBS へ送る画像もこの大きさ。窓が画面に収まらず縮められても変わらない。"""
@@ -903,7 +946,9 @@ class Display(QWidget):
             lines = (len(self.rows()) + 1) // 2
             return QSize(round(self.z(CARD_W * 2)), round(self.z(VT_HEAD + lines * CARD_H + VT_FOOT)))
         rows = max(1, len(self.rows()))
-        w = self.z(24) + self._name_width() + self.z(24 + 120 + 110 + 100 + 170 + 16)
+        w = self.z(24) + self._name_width() + self.z(24 + JIG_COL + 110 + 100 + 170 + 16)
+        note_col, hc_col, token_col = self._wide_columns()
+        w += note_col - self.z(110) + hc_col - self.z(100) + token_col
         h = self.z(16 + 54 + rows * 40 + 30)
         return QSize(int(w), int(h))
 
@@ -1100,9 +1145,11 @@ class Display(QWidget):
         name_w = self._name_width()
         x_name = pad + self.z(12)
         x_jig = x_name + name_w + self.z(24)
-        x_note = x_jig + self.z(120)
-        x_hc = x_note + self.z(110)
-        x_jin = x_hc + self.z(100)
+        x_note = x_jig + self.z(JIG_COL)
+        note_col, hc_col, token_col = self._wide_columns()
+        x_hc = x_note + note_col
+        x_token = x_hc + hc_col
+        x_jin = x_token + token_col
 
         # 合計（いちばん上）
         y = pad
@@ -1113,14 +1160,15 @@ class Display(QWidget):
             self.outlined_text(p, x_name, y + self.z(4), msg, self._font(26), "#ffffff")
         elif st:
             jig_total, note_total, hc_total = st.totals(rows)  # 表示しているステージだけ
+            jig_rgb, note_rgb, hc_rgb = total_colors(st, rows)
             self.jiggy_icon(p, x_name + self.z(14), y + self.z(22), self.z(13.5))
-            self.outlined_text(p, x_name + self.z(36), y + self.z(2), f"{jig_total}", big, JIGGY_RGB)
+            self.outlined_text(p, x_name + self.z(36), y + self.z(2), f"{jig_total}", big, jig_rgb)
             nx = x_name + self.z(130)
             self.note_icon(p, nx + self.z(10), y + self.z(22), self.z(14.5))
-            self.outlined_text(p, nx + self.z(30), y + self.z(2), f"{note_total}", big, "#ffffff")
+            self.outlined_text(p, nx + self.z(30), y + self.z(2), f"{note_total}", big, note_rgb)
             hx = nx + self.z(130)
             self.honey_icon(p, hx + self.z(12), y + self.z(22), self.z(15))
-            self.outlined_text(p, hx + self.z(32), y + self.z(2), f"{hc_total}", big, HONEY_RGB)
+            self.outlined_text(p, hx + self.z(32), y + self.z(2), f"{hc_total}", big, hc_rgb)
         y += self.z(54)
 
         row_h = self.z(40)
@@ -1136,20 +1184,29 @@ class Display(QWidget):
             if ls:
                 ny = y + (row_h - QFontMetricsF(f_num).height()) / 2
                 if ls.jiggies:
-                    label, full = st.jiggy_label(ls.jiggy_count)
+                    label, full = st.jiggy_label(ls.jiggy_count, ls.jiggy_limit)
                     self.jiggy_icon(p, x_jig + self.z(10), y + row_h / 2, self.z(11))
                     self.outlined_text(p, x_jig + self.z(26), ny, label, f_num, JIGGY_RGB if full else "#ffffff")
                 if ls.notes is not None:
                     self.note_icon(p, x_note + self.z(8), y + row_h / 2, self.z(12))
-                    self.outlined_text(p, x_note + self.z(24), ny, f"{ls.notes}", f_num,
-                                       NOTE_RGB if st.note_full(ls.notes) else "#ffffff")
-                if ls.honeycombs:
+                    label, full = st.note_label(ls.notes, ls.note_limit)
+                    self.outlined_text(p, x_note + self.z(24), ny, label, f_num,
+                                       JIGGY_RGB if full else "#ffffff")
+                combs = honeycomb_icons(ls)
+                if combs:
                     # ジンジョーの無いステージ（Spiral Mountain 等）は右が空くので、数が多くても同じ大きさ
-                    roomy = len(ls.honeycombs) <= 2 or (ls.jinjos is None and level in (6, 11))
+                    roomy = len(combs) <= 2 or (ls.jinjos is None and level in (6, 11) and not ls.token_ids)
                     r = self.z(13) if roomy else self.z(8)
-                    for i, got in enumerate(ls.honeycombs):
+                    if not roomy and token_col:  # ドクロがあると欄が狭いので、収まる大きさにする
+                        r = min(r, (hc_col - self.z(6)) / (2.1 * len(combs) - 0.1))
+                    for i, got in enumerate(combs):
                         cx = x_hc + r + i * (r * 2.1)
                         self.honey_icon(p, cx, y + row_h / 2, r, got)
+                if ls.token_ids:
+                    label, full = token_label(ls)
+                    self.draw_image(p, "token", x_token + self.z(10), y + row_h / 2, self.z(11))
+                    self.outlined_text(p, x_token + self.z(26), ny, label, f_num,
+                                       JIGGY_RGB if full else "#ffffff")
                 if ls.jinjos is not None or level not in (6, 11):
                     self.draw_jinjos(p, x_jin, y + row_h / 2, ls.jinjos)
             y += row_h
@@ -1182,14 +1239,15 @@ class Display(QWidget):
         if not st:
             return
         jig_total, note_total, hc_total = st.totals(self.rows())
+        jig_rgb, note_rgb, hc_rgb = total_colors(st, self.rows())
         big = self._font(30)
         (ji, jt), (ni, nt), (hi, ht) = xs
         self.jiggy_icon(p, z(ji), z(30), z(13.5))
-        self.outlined_text(p, z(jt), z(10), f"{jig_total}", big, JIGGY_RGB)
+        self.outlined_text(p, z(jt), z(10), f"{jig_total}", big, jig_rgb)
         self.note_icon(p, z(ni), z(30), z(14.5))
-        self.outlined_text(p, z(nt), z(10), f"{note_total}", big)
+        self.outlined_text(p, z(nt), z(10), f"{note_total}", big, note_rgb)
         self.honey_icon(p, z(hi), z(30), z(15))
-        self.outlined_text(p, z(ht), z(10), f"{hc_total}", big, HONEY_RGB)
+        self.outlined_text(p, z(ht), z(10), f"{hc_total}", big, hc_rgb)
 
     def draw_status(self, p: QPainter, x: float, y: float, width: float):
         """状態の文を2行以内で出す（単位で指定）。入らなければ字を小さくし、それでも長ければ「…」。"""
@@ -1205,15 +1263,20 @@ class Display(QWidget):
         for i, line in enumerate(lines):
             self.outlined_text(p, self.z(x), self.z(y + i * STATUS_LINE), line, font, "#dddddd")
 
-    def draw_jiggy_count(self, p: QPainter, st, ls, icon_x, x, cy, width):
-        label, full = st.jiggy_label(ls.jiggy_count)
-        self.jiggy_icon(p, self.z(icon_x), self.z(cy), self.z(11))
+    def draw_jiggy_count(self, p: QPainter, st, ls, icon_x, x, cy, width, r=11.0):
+        label, full = st.jiggy_label(ls.jiggy_count, ls.jiggy_limit)
+        self.jiggy_icon(p, self.z(icon_x), self.z(cy), self.z(r))
         self.fitted(p, x, cy, width, label, 24, 13, JIGGY_RGB if full else "#ffffff")
 
-    def draw_note_count(self, p: QPainter, st, ls, icon_x, x, cy, width):
-        self.note_icon(p, self.z(icon_x), self.z(cy), self.z(12))
-        self.fitted(p, x, cy, width, f"{ls.notes}", 24, 13,
-                    NOTE_RGB if st.note_full(ls.notes) else "#ffffff")
+    def draw_note_count(self, p: QPainter, st, ls, icon_x, x, cy, width, r=12.0):
+        label, full = st.note_label(ls.notes, ls.note_limit)
+        self.note_icon(p, self.z(icon_x), self.z(cy), self.z(r))
+        self.fitted(p, x, cy, width, label, 24, 13, JIGGY_RGB if full else "#ffffff")
+
+    def draw_token_count(self, p: QPainter, ls, icon_x, x, cy, width, r=11.0):
+        label, full = token_label(ls)
+        self.draw_image(p, "token", self.z(icon_x), self.z(cy), self.z(r))
+        self.fitted(p, x, cy, width, label, 24, 13, JIGGY_RGB if full else "#ffffff")
 
     def paint_tall(self, p: QPainter, size: QSize):
         """1列。ステージごとに2段（名前とジグソー / オンプ・ハニカム・ジンジョー）。"""
@@ -1229,16 +1292,29 @@ class Display(QWidget):
             if st and st.current_level == level:
                 self.draw_current(p, QRectF(z(6), z(y + 3), z(TALL_W - 12), z(h + 5)))
             has_jig = bool(ls and ls.jiggies)
-            self.fitted(p, 24, y + 22, 270, self.level_name(level), 22, 14)
+            self.fitted(p, 24, y + 22, 315, self.level_name(level), 22, 14)
             if ls:
                 if has_jig:
-                    self.draw_jiggy_count(p, st, ls, 314, 330, y + 23, TALL_W - 342)
+                    self.draw_jiggy_count(p, st, ls, 358, 374, y + 23, TALL_W - 382)
                 cy = y + 52
                 if ls.notes is not None:
                     self.draw_note_count(p, st, ls, 40, 57, cy, 70)
-                for i, got in enumerate(ls.honeycombs):
-                    self.honey_icon(p, z(142 + i * 23.1), z(cy), z(11), got)
-                if ls.jinjos is not None or level not in (6, 11):
+                combs = honeycomb_icons(ls)
+                jinjo_row = ls.jinjos is not None or level not in (6, 11)
+                # ドクロはハニカムとジンジョーの間。3個以上のハニカムは、間に入るように小さくする
+                radius, step = 11.0, 23.1
+                if ls.token_ids and jinjo_row and len(combs) > 2:
+                    radius = 45 / (2.1 * len(combs))
+                    step = 2.1 * radius
+                for i, got in enumerate(combs):
+                    self.honey_icon(p, z(131 + radius + i * step), z(cy), z(radius), got)
+                if ls.token_ids:
+                    if not self.two_line(level):  # 1段の行は、名前とジグソーの間
+                        self.draw_token_count(p, ls, 290, 304, y + 23, 40)
+                    else:  # ジンジョーの無いステージで3個以上並ぶときは、空いている右側へ
+                        left = 280 if len(combs) > 2 and not jinjo_row else 183
+                        self.draw_token_count(p, ls, left + 11, left + 26, cy, 44)
+                if jinjo_row:
                     self.draw_jinjos(p, z(258), z(cy), ls.jinjos)
             y += h + TALL_GAP
         self.draw_status(p, 14, y + 1, TALL_W - 28)
@@ -1249,6 +1325,8 @@ class Display(QWidget):
         st, msg = self.numbers_state()
         self.draw_header(p, st, msg, ((28, 50), (165, 185), (300, 320)), 16, 408)
         rows = self.rows()
+        # ドクロがあるときは2段目を3つに分ける（表示している全カードで同じ位置）
+        tokens = bool(st) and any(st.levels[lv].token_ids for lv in rows if lv in st.levels)
         for i, level in enumerate(rows):
             ls = st.levels.get(level) if st else None
             x, y = (i % 2) * CARD_W, VT_HEAD + (i // 2) * CARD_H
@@ -1262,11 +1340,15 @@ class Display(QWidget):
             self.fitted(p, x + 18, y + 22, CARD_W - 30, self.level_name(level), 21, 15)
             if not ls:
                 continue
+            # 絵の左端は、今いるカードの左の帯（x+4〜12）より内側にする
             if ls.jiggies:
-                self.draw_jiggy_count(p, st, ls, x + 28, x + 43, y + 50, 78)
+                self.draw_jiggy_count(p, st, ls, x + 28, x + 43, y + 50, 40 if tokens else 78)
             if ls.notes is not None:
-                self.draw_note_count(p, st, ls, x + 143, x + 158, y + 50, 70)
-            for k, got in enumerate(ls.honeycombs):
+                nx = 100 if tokens else 143
+                self.draw_note_count(p, st, ls, x + nx, x + nx + 15, y + 50, 52 if tokens else 70)
+            if ls.token_ids:
+                self.draw_token_count(p, ls, x + 182, x + 197, y + 50, 36)
+            for k, got in enumerate(honeycomb_icons(ls)):
                 self.honey_icon(p, z(x + 26 + k * 20), z(y + 79), z(9.5), got)
             if ls.jinjos is not None or level not in (6, 11):
                 self.draw_jinjos(p, z(x + 88), z(y + 79), ls.jinjos)

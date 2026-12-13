@@ -28,8 +28,8 @@ def make_state(source="recomp", **kw) -> b.GameState:
 def test_limits_known_by_default():
     st = make_state()
     assert st.limits_unknown is False
-    assert st.jiggy_label(3) == ("3/10", False)
-    assert st.jiggy_label(10) == ("10/10", True)
+    assert st.jiggy_label(3) == ("3", False)
+    assert st.jiggy_label(10) == ("10", True)
     assert st.note_full(100) and not st.note_full(99)
 
 
@@ -290,14 +290,15 @@ def test_no_denominator_or_complete_colour_when_limits_unknown(display, monkeypa
 
     display.state = make_state()
     display.render_overlay()
-    assert ("10/10", jd.JIGGY_RGB) in drawn and ("100", jd.NOTE_RGB) in drawn
+    assert ("10", jd.JIGGY_RGB) in drawn and ("100", jd.JIGGY_RGB) in drawn
 
     drawn.clear()
     display.state = make_state(limits_unknown=True)
     display.render_overlay()
     assert not any("/" in text for text, _ in drawn)
     assert ("10", "#ffffff") in drawn and ("100", "#ffffff") in drawn
-    assert ("10", jd.JIGGY_RGB) not in drawn and not any(c == jd.NOTE_RGB for _, c in drawn)
+    assert ("10", jd.JIGGY_RGB) not in drawn
+    assert ("100", jd.JIGGY_RGB) not in drawn  # 上限が分からないので、上の合計も白
 
 
 # ---------------------------------------------------------------- RetroArch

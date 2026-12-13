@@ -417,7 +417,7 @@ class SettingsDialog(QDialog):
         self.icon_host = QWidget()
         self.icon_host.setStyleSheet("background-color: #1b1e24;")
         icon_list_layout = QVBoxLayout(self.icon_host)
-        icon_list_layout.setContentsMargins(8, 6, 8, 6)
+        icon_list_layout.setContentsMargins(4, 6, 4, 6)  # 9 行で縦の棒が出ても、横の棒が出ない余白
         icon_list_layout.setSpacing(6)
         for name in icon_extract.ICON_NAMES:
             row = QHBoxLayout()
@@ -654,10 +654,12 @@ class SettingsDialog(QDialog):
             self.rb_icon_mode[imode].setChecked(True)
             self.lbl_icon_mode_desc.setText(t(f"icon_mode_desc_{imode}"))
 
+            ext_dir = self.display.extracted_icon_dir()
             rom_ready = self.display.has_extracted_icons()
             if rom_ready:
                 self.lbl_rom_dot.setStyleSheet("color: #3ddc84; font-size: 13px;")
-                self.lbl_rom_status.setText(t("icon_rom_ready"))
+                found = sum((ext_dir / f"{n}.png").is_file() for n in icon_extract.ICON_NAMES)
+                self.lbl_rom_status.setText(t("icon_rom_ready", n=found, total=len(icon_extract.ICON_NAMES)))
             else:
                 self.lbl_rom_dot.setStyleSheet("color: #8b95a5; font-size: 13px;")
                 self.lbl_rom_status.setText(t("icon_rom_empty"))
@@ -682,7 +684,8 @@ class SettingsDialog(QDialog):
                     lbl_src.setText(t("icon_src_builtin"))
                     lbl_src.setToolTip("")
                 elif imode == "rom":
-                    lbl_src.setText(t("icon_src_rom") if rom_ready else t("icon_src_fallback"))
+                    has_file = (ext_dir / f"{name}.png").is_file()
+                    lbl_src.setText(t("icon_src_rom") if has_file else t("icon_src_fallback"))
                     lbl_src.setToolTip("")
                 else:
                     if custom_path:

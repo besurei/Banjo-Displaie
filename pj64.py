@@ -14,6 +14,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import bkdata
+import limits
 import recomp
 import recomp_data as rd
 
@@ -138,9 +139,11 @@ class Pj64Reader(recomp.RecompReader):
         self._ram_size = 0x800000
         self._next_hook_retry = 0.0
         self._hook_pages: dict[int, bytes] = {}
+        self._limits = limits.Tracker()  # ステージ別の上限と Mumbo Token
 
     def close(self):
         super().close()
+        self._limits.reset()
         self._configs = []
         self._ram_size = 0x800000
         self._next_hook_retry = 0.0
@@ -247,6 +250,36 @@ class Pj64Reader(recomp.RecompReader):
                                       rd.ADDR_HC_IS_COLLECTED, rd.MAX_HONEYCOMB_ID)
         self._hook_pages = pages if complete else {}
 
+    def _check_limit_watch(self):
+        """上限を読むのに使ったコードと表が変わっていたら、捨てて読み直す。"""
+        for addr, old in list(self._limits.watch):
+            try:
+                data = self._read_n64(addr, len(old))
+            except OSError:  # 読めないときは当てにしない
+                self._limits.reset()
+                return
+            if not self._limits.check(addr, data):
+                return
+
+    def _step_limits(self, st: bkdata.GameState | None, block: bytes):
+        """照合を1回進める。足りないページは、その場で読む（取得数と同じ回の読みで照合する）。"""
+        now = time.monotonic()
+        while True:
+            try:
+                self._limits.step(st, block, self._ram_size, now)
+                return
+            except rd.MissingPageError as need:
+                off = need.page - rd.KSEG0
+                length = min(rd.HOOK_PAGE_SIZE, self._ram_size - off)
+                if len(self._limits.pages) >= rd.HOOK_MAX_PAGES or off < 0 or length <= 0:
+                    self._limits.give_up(now)
+                    return
+                try:
+                    self._limits.pages[need.page] = self._read_n64(need.page, length)
+                except OSError:
+                    self._limits.give_up(now)
+                    return
+
     def read_state(self) -> bkdata.GameState | None:
         if not self.handle:
             raise OSError("接続していない")
@@ -266,13 +299,17 @@ class Pj64Reader(recomp.RecompReader):
             self._hook_pages.clear()
             self._next_hook_retry = 0.0
             self._ram_size = self._read_ram_size()
+            self._limits.reset()
         try:
             block = recomp._read(self.handle, self.rdram + rd.BLOCK_ADDR - rd.KSEG0, rd.BLOCK_SIZE)
         except OSError:
             self.close()
             raise
         self._refresh_rom_hooks()
-        st = rd.decode(block, None, jiggy_map=self._jiggy_map, honeycomb_map=self._honeycomb_map)
+        self._check_limit_watch()
+        # 上限は、2 回続けて同じかを見るフィルタに入れる前に付ける
+        st = rd.decode(block, None, jiggy_map=self._jiggy_map, honeycomb_map=self._honeycomb_map,
+                       limits=self._limits.adopted)
         if st is not None:
             st.source = "pj64"
             if self._jiggy_map is not None:
@@ -282,6 +319,7 @@ class Pj64Reader(recomp.RecompReader):
                 st.collected_jiggy_total = sum(
                     bkdata.bit_is_set(bits, i) for i in range(1, rd.MAX_JIGGY_ID + 1)
                 )
+        self._step_limits(st, block)
         if self._filter.push(st) is st and st is not None:
             # 名前は写しに足す（フィルタが持つ値は、次の読みと比べるので変えない）
             self._state = replace(st, names=self._read_names())

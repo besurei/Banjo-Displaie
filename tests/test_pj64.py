@@ -327,3 +327,43 @@ def test_bk4_hook_mapping_and_late_install(monkeypatch, tmp_path, early_jump):
     complete = reader.read_state()
     assert complete.levels[2].jiggy_count == 0 and complete.levels[11].jiggy_count == 1
     assert complete.jiggy_total == 3
+
+
+def test_stage_limits_read_refreshed_on_code_change_and_dropped_on_rom_change(monkeypatch, tmp_path):
+    import limits as lm
+    from test_limits import build
+
+    game = Game(monkeypatch, tmp_path)
+    ram = build()
+    ram[r.ADDR_LEVEL - r.KSEG0] = 1
+    host = bytearray(swapped(bytes(ram)))
+    orig = game.read
+
+    def read(handle, addr, n):
+        off = addr - RAM
+        if off in (r.SIG_OFFSET, r.RAM_SIZE_ADDR - r.KSEG0, r.ADDR_NAME_TABLE - r.KSEG0):
+            return orig(handle, addr, n)
+        return bytes(host[off:off + n])
+
+    monkeypatch.setattr(recomp, "_read", read)
+    now = [12.0]
+    monkeypatch.setattr(pj64.time, "monotonic", lambda: now[0])
+    reader = pj64.Pj64Reader()
+    assert reader.attach()
+    for _ in range(6):
+        st = reader.read_state()
+    assert st.levels[1].note_limit == 125 and st.levels[1].jiggy_limit == 10
+    assert st.levels[1].token_ids == [1, 2, 9]
+
+    struct.pack_into(">I", ram, 0x80400100 - r.KSEG0 + 16, 0x240A0064)  # li $t2, 100
+    host[:] = swapped(bytes(ram))
+    seen = [reader.read_state() for _ in range(8)]
+    assert [s.levels[1].note_limit for s in seen[-2:]] == [100, 100]
+    assert any(s.levels[1].note_limit is None for s in seen)  # 古い値を出し続けず、一度捨てる
+
+    struct.pack_into(">I", ram, lm.PAUSE_ITEM_FN - r.KSEG0, 0)  # 別の作りの版に差し替え
+    host[:] = swapped(bytes(ram))
+    monkeypatch.setattr(pj64, "window_rom_name", lambda pid: "別の ROM")
+    for _ in range(6):
+        st = reader.read_state()
+    assert st.levels[1].note_limit is None and st.levels[1].token_ids == []

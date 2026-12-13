@@ -61,6 +61,12 @@ class LevelState:
     notes: int | None = None          # 行に出す数。None = そのステージに音符の記録が無い
     jinjos: list[bool] | None = None  # None = 不明（保持オフで今いないステージ等）
     notes_best: int | None = None     # 今いるステージだけ: 最高記録（合計に使う）
+    # ステージ別の上限（limits.py がゲームのポーズ画面の関数から読めたときだけ。None = 分からない）
+    jiggy_limit: int | None = None
+    note_limit: int | None = None
+    honeycomb_limit: int | None = None
+    token_ids: list[int] = field(default_factory=list)  # このステージの Mumbo Token の番号
+    tokens: list[bool] = field(default_factory=list)    # token_ids と同じ順の、取得したか
 
     @property
     def note_score(self) -> int:
@@ -98,11 +104,18 @@ class GameState:
     def note_max(self) -> int:
         return self.notes_max if self.notes_max > 0 else 100
 
-    def jiggy_label(self, count: int) -> tuple[str, bool]:
-        """ステージのジグソーの (出す文字, そろったか)。"""
-        if self.limits_unknown:
-            return f"{count}", False
-        return f"{count}/{self.jiggy_max()}", count >= self.jiggy_max()
+    def jiggy_label(self, count: int, limit: int | None = None) -> tuple[str, bool]:
+        """ステージのジグソーの (出す文字, そろったか)。出すのは取った数だけ。
+
+        limit はステージ別の上限（limits_unknown より優先）。そろった色の判定に使う。
+        """
+        if limit is not None:
+            return f"{count}", 0 < limit <= count
+        return f"{count}", not self.limits_unknown and count >= self.jiggy_max()
+
+    def note_label(self, notes: int, limit: int | None = None) -> tuple[str, bool]:
+        """ステージのオンプの (出す文字, そろったか)。出すのは取った数だけで、上限はそろった色の判定に使う。"""
+        return f"{notes}", 0 < limit <= notes if limit is not None else self.note_full(notes)
 
     def note_full(self, notes: int) -> bool:
         return not self.limits_unknown and notes >= self.note_max()
@@ -113,6 +126,25 @@ class GameState:
         if level == special:
             return len(honeycomb_ids(11))
         return self.honeycombs_per_world if self.honeycombs_per_world > 0 else len(honeycomb_ids(level))
+
+    def honeycomb_full(self, st: LevelState) -> bool:
+        if st.honeycomb_limit is not None:
+            return 0 < st.honeycomb_limit <= st.honeycomb_count
+        return not self.limits_unknown and st.honeycomb_count >= self.honeycomb_max(st.level)
+
+    def totals_full(self, visible: list[int]) -> tuple[bool, bool, bool]:
+        """上の合計がそろったか（ジグソー, オンプ, ハニカム）。数える範囲は totals と同じ。
+
+        その項目があるステージが 1 つ以上あり、すべてそろっていれば True。
+        上限が 0 のステージは、その項目が無いものとして数えない。
+        """
+        shown = [self.levels[v] for v in visible if v in self.levels]
+        jiggy = [self.jiggy_label(s.jiggy_count, s.jiggy_limit)[1]
+                 for s in self.levels.values() if s.jiggies and s.jiggy_limit != 0]
+        note = [self.note_label(s.note_score, s.note_limit)[1]
+                for s in shown if s.notes is not None and s.note_limit != 0]
+        comb = [self.honeycomb_full(s) for s in shown if s.honeycombs and s.honeycomb_limit != 0]
+        return tuple(bool(f) and all(f) for f in (jiggy, note, comb))
 
     def totals(self, visible: list[int]) -> tuple[int, int, int]:
         """合計（ジグソー, オンプ, ハニカム）。
@@ -154,6 +186,8 @@ def from_raw(
     jinjo_retention: bytes | None,
     jiggy_map: dict[int, list[int]] | None = None,
     honeycomb_map: dict[int, list[int]] | None = None,
+    limits=None,
+    mumbo_bytes: bytes = b"",
 ) -> GameState:
     """メモリから読んだ生データを GameState にする。
 
@@ -161,6 +195,8 @@ def from_raw(
     items: D_80385F30（s32 の配列）
     jinjo_retention: ステージ番号で引く u8 配列（Lighthouse の保持機能）。無ければ None
     jiggy_map / honeycomb_map: 改造版がステージ別の割り当てを書き換えているときの {level: [id, ...]}。無ければ元の式
+    limits: limits.Limits（ステージ別の上限と Mumbo Token の割り当て）。無ければ付けない
+    mumbo_bytes: Mumbo Token の取得ビット 16 バイト
     """
     levels: dict[int, LevelState] = {}
     for lv in LEVEL_IDS:
@@ -186,8 +222,24 @@ def from_raw(
             if lv == current_level and len(items) > ITEM_JINJOS:
                 bits = (bits or 0) | (items[ITEM_JINJOS] & 0x1F)
             st.jinjos = jinjo_bits_to_list(bits) if bits is not None else None
+        if limits is not None:
+            _set_limits(st, limits, mumbo_bytes)
         levels[lv] = st
     return GameState(levels=levels, current_level=current_level, source="memory")
+
+
+def _set_limits(st: LevelState, limits, mumbo_bytes: bytes) -> None:
+    """上限と Mumbo Token を付ける。今の数が上限を超える項目は、当てにせず付けない。"""
+    def pick(table, count):
+        limit = table.get(st.level) if table else None
+        return limit if limit is not None and count <= limit else None
+
+    st.jiggy_limit = pick(limits.jiggy, st.jiggy_count)
+    st.note_limit = pick(limits.note, st.notes or 0)
+    st.honeycomb_limit = pick(limits.honeycomb, st.honeycomb_count)
+    ids = limits.tokens.get(st.level, []) if limits.tokens else []
+    st.token_ids = list(ids)
+    st.tokens = [bit_is_set(mumbo_bytes, i) for i in ids]
 
 
 def from_save_json(save: dict) -> GameState:
@@ -363,6 +415,7 @@ def visible_levels(order: list[int], hack_used: set[int] | None, state: GameStat
 def sample_state() -> GameState:
     """配信準備や OBS 配置確認用のサンプルデータ（実ゲームのデータには一切影響しない）。"""
     spec: dict[int, tuple[int, int | None, list[bool], list[bool] | None]] = {
+        # ステージ別の上限は無改造の値（オンプ 100・ジグソー 10・ハニカム 2、11番は 6）。そろった項目と途中の項目を両方入れる
         1:  (10, 100, [True, True],  [True, True, True, True, True]),
         2:  (7,  84,  [True, False], [True, True, False, False, True]),
         3:  (4,  52,  [True, False], None),
@@ -375,15 +428,22 @@ def sample_state() -> GameState:
         6:  (4,  None, [], None),
         11: (0,  None, [True, True, True, True, False, False], None),
     }
+    tokens_got = {1: 10, 2: 7, 3: 4, 4: 8, 5: 3, 6: 2, 7: 5, 8: 0, 9: 0, 10: 0}  # 11番はドクロなし
     levels: dict[int, LevelState] = {}
     for lv in LEVEL_IDS:
         j_cnt, notes, hcs, jinjos = spec[lv]
         jigs = [i < j_cnt for i in range(10)] if lv <= 10 else []
+        token_ids = list(range(lv * 10 - 9, lv * 10 + 1)) if lv in tokens_got else []
         levels[lv] = LevelState(
             level=lv,
             jiggies=jigs,
             honeycombs=list(hcs),
             notes=notes,
             jinjos=list(jinjos) if jinjos is not None else None,
+            jiggy_limit=10 if jigs else None,
+            note_limit=None if notes is None else 100,
+            honeycomb_limit=(6 if lv == 11 else 2) if hcs else None,
+            token_ids=token_ids,
+            tokens=[i < tokens_got[lv] for i in range(len(token_ids))] if token_ids else [],
         )
     return GameState(levels=levels, current_level=4, source="sample")

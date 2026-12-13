@@ -1,5 +1,5 @@
 """バンカズ US v1.0 ROM（.z64 / .v64 / .n64）および Lighthouse の bk.o2r から
-HUD アイコン 8 種をローカル抽出して PNG 保存する純粋 Python モジュール。
+HUD アイコン 9 種をローカル抽出して PNG 保存する純粋 Python モジュール。
 
 配布パッケージにゲーム由来データを含めず、ユーザーが自分の手元データから
 ローカルでアイコンを生成する用途に使う。元ファイルは読み取り専用で一切変更しない。
@@ -12,11 +12,12 @@ import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
-# 抽出対象 8 種: (出力ファイル名の語幹, BK アセット ID, bk.o2r のプレフィックス)
+# 抽出対象 9 種: (出力ファイル名の語幹, BK アセット ID, bk.o2r のプレフィックス)
 SPRITE_SPECS: tuple[tuple[str, int, str], ...] = (
     ("jiggy", 0x80D, "assets/sprite/ASSET_80D_LIVE_JIGGY"),
     ("note", 0x81B, "assets/sprite/ASSET_81B_LIVE_MUSIC_NOTE"),
     ("honeycomb", 0x81D, "assets/sprite/ASSET_81D_LIVE_EXTRA_HEALTH_MAX"),
+    ("token", 0x808, "assets/sprite/ASSET_808_LIVE_MUMBO_TOKEN"),
     ("jinjo_yellow", 0x802, "assets/sprite/ASSET_802_JINJO_YELLOW"),
     ("jinjo_green", 0x803, "assets/sprite/ASSET_803_JINJO_GREEN"),
     ("jinjo_blue", 0x804, "assets/sprite/ASSET_804_JINJO_BLUE"),
@@ -25,6 +26,9 @@ SPRITE_SPECS: tuple[tuple[str, int, str], ...] = (
 )
 
 ICON_NAMES: tuple[str, ...] = tuple(name for name, _, _ in SPRITE_SPECS)
+# あとから足した枠。元データから取れなくても抽出は失敗させず、「抽出済み」の判定にも含めない
+# （8 種だけ抽出した人の表示や、ドクロの絵が無い改造版の取り込みが壊れないように。欠けた枠は独自アイコン）
+OPTIONAL_ICONS: tuple[str, ...] = ("token",)
 
 # N64 ROM の先頭 4 バイトマジック
 _MAGIC_Z64 = b"\x80\x37\x12\x40"  # ビッグエンディアン（標準）
@@ -203,35 +207,63 @@ def _decode_bksprite_frame0(blob: bytes) -> tuple[int, int, bytes]:
     return w, h, decode_ci4_rgba(ci4, tlut, w, h)
 
 
+def _rom_sprite(rom: bytes, table: tuple[int, int, int], asset_id: int) -> bytes:
+    """ROM のアセット 1 個を PNG にする。"""
+    tbl, count, data_base = table
+    if asset_id + 1 >= count:
+        raise ExtractError("missing_sprites", f"Asset 0x{asset_id:03X} out of range.")
+    off, _flags, _ = struct.unpack_from(">IHH", rom, tbl + 8 + asset_id * 8)
+    next_off, _, _ = struct.unpack_from(">IHH", rom, tbl + 8 + (asset_id + 1) * 8)
+    start = data_base + off
+    end = data_base + next_off
+    if end <= start or end > len(rom):
+        raise ExtractError("missing_sprites", f"Invalid slice for asset 0x{asset_id:03X}.")
+    raw = rom[start:end]
+    if len(raw) < 6 or raw[:2] != b"\x11\x72":
+        raise ExtractError("not_bk_rom", f"Asset 0x{asset_id:03X} is not Rare-compressed (0x1172).")
+    try:
+        blob = zlib.decompress(raw[6:], -15)
+    except zlib.error as exc:
+        raise ExtractError("missing_sprites", f"Failed to decompress asset 0x{asset_id:03X}: {exc}") from exc
+    w, h, rgba = _decode_bksprite_frame0(blob)
+    return encode_png_rgba(w, h, rgba)
+
+
 def extract_pngs_from_rom_bytes(rom_bytes: bytes) -> dict[str, bytes]:
-    """N64 ROM の生バイト列から 8 種のアイコン PNG バイト列を抽出する（副作用なし）。"""
+    """N64 ROM の生バイト列からアイコン PNG バイト列を抽出する（副作用なし）。"""
     rom = normalize_n64_rom(rom_bytes)
-    tbl, count, data_base = _find_asset_table(rom)
+    table = _find_asset_table(rom)
 
     pngs: dict[str, bytes] = {}
     for name, asset_id, _ in SPRITE_SPECS:
-        if asset_id + 1 >= count:
-            raise ExtractError("missing_sprites", f"Asset 0x{asset_id:03X} out of range.")
-        off, _flags, _ = struct.unpack_from(">IHH", rom, tbl + 8 + asset_id * 8)
-        next_off, _, _ = struct.unpack_from(">IHH", rom, tbl + 8 + (asset_id + 1) * 8)
-        start = data_base + off
-        end = data_base + next_off
-        if end <= start or end > len(rom):
-            raise ExtractError("missing_sprites", f"Invalid slice for asset 0x{asset_id:03X}.")
-        raw = rom[start:end]
-        if len(raw) < 6 or raw[:2] != b"\x11\x72":
-            raise ExtractError("not_bk_rom", f"Asset 0x{asset_id:03X} is not Rare-compressed (0x1172).")
         try:
-            blob = zlib.decompress(raw[6:], -15)
-        except zlib.error as exc:
-            raise ExtractError("missing_sprites", f"Failed to decompress asset 0x{asset_id:03X}: {exc}") from exc
-        w, h, rgba = _decode_bksprite_frame0(blob)
-        pngs[name] = encode_png_rgba(w, h, rgba)
+            pngs[name] = _rom_sprite(rom, table, asset_id)
+        except ExtractError:
+            if name not in OPTIONAL_ICONS:
+                raise
     return pngs
 
 
+def _o2r_sprite(zf: zipfile.ZipFile, names: set[str], name: str, prefix: str) -> bytes:
+    """bk.o2r のスプライト 1 個（先頭フレーム）を PNG にする。"""
+    tex_entry = f"{prefix}_0_0"
+    tlut_entry = f"{prefix}_0_TLUT"
+    if tex_entry not in names or tlut_entry not in names:
+        raise ExtractError("missing_sprites", f"Missing {tex_entry} or {tlut_entry} in bk.o2r.")
+    tex_raw = zf.read(tex_entry)
+    tlut_raw = zf.read(tlut_entry)
+    if len(tex_raw) < _O2R_HEADER_SIZE + 512 or len(tlut_raw) < _O2R_HEADER_SIZE + 32:
+        raise ExtractError("missing_sprites", f"Corrupted sprite entry for {name} in bk.o2r.")
+    # o2r OTOX ヘッダ末尾付近: +68 に幅、+72 に高さ（uint32 LE）
+    w, h = struct.unpack_from("<II", tex_raw, 68)
+    if not (1 <= w <= 256 and 1 <= h <= 256):
+        w, h = 32, 32
+    rgba = decode_ci4_rgba(tex_raw[_O2R_HEADER_SIZE:], tlut_raw[_O2R_HEADER_SIZE:], w, h)
+    return encode_png_rgba(w, h, rgba)
+
+
 def extract_pngs_from_o2r(o2r_path: Path) -> dict[str, bytes]:
-    """Lighthouse の bk.o2r（ZIP）から 8 種のアイコン PNG バイト列を抽出する（副作用なし）。"""
+    """Lighthouse の bk.o2r（ZIP）からアイコン PNG バイト列を抽出する（副作用なし）。"""
     try:
         zf = zipfile.ZipFile(o2r_path, "r")
     except (OSError, zipfile.BadZipFile) as exc:
@@ -241,27 +273,18 @@ def extract_pngs_from_o2r(o2r_path: Path) -> dict[str, bytes]:
     with zf:
         names = set(zf.namelist())
         for name, _aid, prefix in SPRITE_SPECS:
-            tex_entry = f"{prefix}_0_0"
-            tlut_entry = f"{prefix}_0_TLUT"
-            if tex_entry not in names or tlut_entry not in names:
-                raise ExtractError("missing_sprites", f"Missing {tex_entry} or {tlut_entry} in bk.o2r.")
-            tex_raw = zf.read(tex_entry)
-            tlut_raw = zf.read(tlut_entry)
-            if len(tex_raw) < _O2R_HEADER_SIZE + 512 or len(tlut_raw) < _O2R_HEADER_SIZE + 32:
-                raise ExtractError("missing_sprites", f"Corrupted sprite entry for {name} in bk.o2r.")
-            # o2r OTOX ヘッダ末尾付近: +68 に幅、+72 に高さ（uint32 LE）
-            w, h = struct.unpack_from("<II", tex_raw, 68)
-            if not (1 <= w <= 256 and 1 <= h <= 256):
-                w, h = 32, 32
-            rgba = decode_ci4_rgba(tex_raw[_O2R_HEADER_SIZE:], tlut_raw[_O2R_HEADER_SIZE:], w, h)
-            pngs[name] = encode_png_rgba(w, h, rgba)
+            try:
+                pngs[name] = _o2r_sprite(zf, names, name, prefix)
+            except ExtractError:
+                if name not in OPTIONAL_ICONS:
+                    raise
     return pngs
 
 
 def extract_icons_to_dir(source_path: Path, output_dir: Path) -> ExtractResult:
-    """ROM（.z64/.v64/.n64）または bk.o2r から 8 種を抽出し、output_dir へ PNG 保存する。
+    """ROM（.z64/.v64/.n64）または bk.o2r から 9 種を抽出し、output_dir へ PNG 保存する。
 
-    全 8 枚のデコードに成功してから原子的に書き出すため、途中で失敗しても既存ファイルを壊さない。
+    必須の 8 枚のデコードに成功してから原子的に書き出すため、途中で失敗しても既存ファイルを壊さない。
     """
     source_path = Path(source_path)
     output_dir = Path(output_dir)
@@ -308,6 +331,6 @@ def extract_icons_to_dir(source_path: Path, output_dir: Path) -> ExtractResult:
 
 
 def has_extracted_icons(icon_dir: Path) -> bool:
-    """抽出済みアイコン 8 枚がすべて揃っているか返す。"""
+    """抽出済みか。必須の 8 枚で判定する（ドクロは無くてよい。OPTIONAL_ICONS を見る）。"""
     icon_dir = Path(icon_dir)
-    return all((icon_dir / f"{name}.png").is_file() for name in ICON_NAMES)
+    return all((icon_dir / f"{name}.png").is_file() for name in ICON_NAMES if name not in OPTIONAL_ICONS)

@@ -319,3 +319,86 @@ def test_adaptive_polling_interval(display):
     display.poll()
     assert display.timer.interval() == jd.POLL_MS
     display.timer.stop()
+
+
+def _without_tokens(st):
+    for ls in st.levels.values():
+        ls.token_ids, ls.tokens = [], []
+    return st
+
+
+@pytest.mark.parametrize("layout", jd.LAYOUTS)
+def test_counts_only_for_notes_and_tokens_with_one_complete_colour(display, monkeypatch, layout):
+    drawn = []
+    monkeypatch.setattr(display, "outlined_text",
+                        lambda p, x, y, text, font, color="#ffffff", align_right_w=None: drawn.append((text, color)))
+    display.settings["layout"] = layout
+    display.settings["token_numbers"] = True  # 消した機能の設定が残っていても何も起きない
+    display.sample_mode = True
+    display.render_overlay()
+    # どれも取った数だけ。そろったら黄色、途中は白（上の合計も同じ）
+    assert ("10", jd.JIGGY_RGB) in drawn and ("7", "#ffffff") in drawn
+    assert ("100", jd.JIGGY_RGB) in drawn and ("84", "#ffffff") in drawn
+    assert not any("/" in text or "21–" in text for text, _ in drawn)
+    assert drawn[:3] == [("36", "#ffffff"), ("392", "#ffffff"), ("11", "#ffffff")]
+    st = display.display_state()
+    assert jd.token_label(st.levels[1]) == ("10", True) and jd.token_label(st.levels[2]) == ("7", False)
+    assert st.levels[11].token_ids == [] and st.levels[6].token_ids
+    assert all(ls.notes is None or ls.notes <= ls.note_limit for ls in st.levels.values())
+
+
+def test_tokens_add_wide_width_only(display, monkeypatch):
+    # 砦の行は名前が長いと2段になる。試験の環境は字の幅が本物と違うので、短い名前にする
+    monkeypatch.setattr(display, "level_name", lambda level: f"L{level}")
+    st = b.sample_state()
+    st.source = "pj64"
+    display.pj64 = _FakeReader(True, _without_tokens(st), "Hack")
+    display.poll()
+    plain = {}
+    for mode in jd.LAYOUTS:
+        display.choose_layout(mode)
+        plain[mode] = display.content_size()
+    with_tokens = b.sample_state()
+    with_tokens.source = "pj64"
+    display.pj64 = _FakeReader(True, with_tokens, "Hack")
+    display.poll()
+    for mode in jd.LAYOUTS:
+        display.choose_layout(mode)
+        size = display.content_size()
+        assert size.height() == plain[mode].height(), mode
+        assert (size.width() > plain[mode].width()) == (mode == "wide"), mode
+        assert not display.render_overlay().isNull()
+
+
+def test_token_icon_in_every_mode_and_honeycomb_padding(display, tmp_path):
+    for mode in jd.ICON_MODES:
+        assert "token" in jd.load_icons(mode=mode, extracted_dir=tmp_path)
+    assert "token" in jd.ICON_NAMES
+    ls = b.LevelState(level=1, honeycombs=[True])
+    assert jd.honeycomb_icons(ls) == [True]
+    ls.honeycomb_limit = 2
+    assert jd.honeycomb_icons(ls) == [True, False]
+    ls.honeycombs = []  # 割り当てが無いステージには足さない
+    assert jd.honeycomb_icons(ls) == []
+
+
+def test_size_does_not_move_while_notes_and_tokens_go_up(display):
+    st = b.sample_state()
+    st.source = "pj64"
+    ids = list(range(1, 11))
+    for ls in st.levels.values():
+        if ls.notes is not None:
+            ls.note_limit = 125
+    st.levels[4].token_ids = ids
+    display.pj64 = _FakeReader(True, st, "Hack")
+    seen = {}
+    for notes, got in ((0, 0), (9, 1), (125, 10)):
+        for ls in st.levels.values():
+            if ls.notes is not None:
+                ls.notes = notes
+        st.levels[4].tokens = [i < got for i in range(10)]
+        display.poll()
+        for mode in jd.LAYOUTS:
+            display.choose_layout(mode)
+            seen.setdefault(mode, set()).add((display.content_size().width(), display.content_size().height()))
+    assert all(len(sizes) == 1 for sizes in seen.values()), seen
