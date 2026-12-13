@@ -340,7 +340,8 @@ def test_counts_only_for_notes_and_tokens_with_one_complete_colour(display, monk
     assert ("10", jd.JIGGY_RGB) in drawn and ("7", "#ffffff") in drawn
     assert ("100", jd.JIGGY_RGB) in drawn and ("84", "#ffffff") in drawn
     assert not any("/" in text or "21–" in text for text, _ in drawn)
-    assert drawn[:3] == [("36", "#ffffff"), ("392", "#ffffff"), ("11", "#ffffff")]
+    head = drawn[:4]  # 上の合計（マンボトークンは、描く順がモードで違う）
+    assert sorted(head) == sorted([("36", "#ffffff"), ("392", "#ffffff"), ("11", "#ffffff"), ("39", "#ffffff")])
     st = display.display_state()
     assert jd.token_label(st.levels[1]) == ("10", True) and jd.token_label(st.levels[2]) == ("7", False)
     assert st.levels[11].token_ids == [] and st.levels[6].token_ids

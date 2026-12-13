@@ -40,7 +40,7 @@ from recomp import RecompReader
 from recomp_data import MAP_FILE_SELECT
 from ui_dialogs import ObsGuideDialog, SettingsDialog
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 RECOMP_ERROR_HOLD = 1.5  # 秒。検索は1秒に1回なので、その間もエラーを出したままにする（ちらつき防止）
 # 読むだけの素材（profiles 等）。exe（PyInstaller）では展開先、開発中はこのフォルダ
 HERE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
@@ -1169,6 +1169,12 @@ class Display(QWidget):
             hx = nx + self.z(130)
             self.honey_icon(p, hx + self.z(12), y + self.z(22), self.z(15))
             self.outlined_text(p, hx + self.z(32), y + self.z(2), f"{hc_total}", big, hc_rgb)
+            token = st.token_total(rows)
+            if token:
+                tx = hx + self.z(130)
+                self.draw_image(p, "token", tx + self.z(12), y + self.z(22), self.z(14))
+                self.outlined_text(p, tx + self.z(32), y + self.z(2), f"{token[0]}", big,
+                                   JIGGY_RGB if token[1] else "#ffffff")
         y += self.z(54)
 
         row_h = self.z(40)
@@ -1230,8 +1236,11 @@ class Display(QWidget):
         text, font = self.fit_text(text, self.z(width), px, min_px)
         self.outlined_text(p, self.z(x), self.z(cy) - QFontMetricsF(font).height() / 2, text, font, color)
 
-    def draw_header(self, p: QPainter, st, msg: str, xs: tuple, msg_x: float, msg_w: float):
-        """上の合計。xs は ジグソー・オンプ・ハニカムの (絵の中心, 数字の左端)。"""
+    def draw_header(self, p: QPainter, st, msg: str, xs: tuple, xs4: tuple, msg_x: float, msg_w: float):
+        """上の合計。xs は ジグソー・オンプ・ハニカムの (絵の中心, 数字の左端)。
+
+        Mumbo Token があるゲームでは 4 つ並べるので、xs4 の位置を使う。
+        """
         z = self.z
         if msg:
             self.fitted(p, msg_x, 30, msg_w, msg, 26, 16)
@@ -1241,6 +1250,11 @@ class Display(QWidget):
         jig_total, note_total, hc_total = st.totals(self.rows())
         jig_rgb, note_rgb, hc_rgb = total_colors(st, self.rows())
         big = self._font(30)
+        token = st.token_total(self.rows())
+        if token:
+            xs, (ti, tt) = xs4[:3], xs4[3]
+            self.draw_image(p, "token", z(ti), z(30), z(14))
+            self.outlined_text(p, z(tt), z(10), f"{token[0]}", big, JIGGY_RGB if token[1] else "#ffffff")
         (ji, jt), (ni, nt), (hi, ht) = xs
         self.jiggy_icon(p, z(ji), z(30), z(13.5))
         self.outlined_text(p, z(jt), z(10), f"{jig_total}", big, jig_rgb)
@@ -1282,7 +1296,8 @@ class Display(QWidget):
         """1列。ステージごとに2段（名前とジグソー / オンプ・ハニカム・ジンジョー）。"""
         z = self.z
         st, msg = self.numbers_state()
-        self.draw_header(p, st, msg, ((30, 52), (165, 185), (297, 317)), 24, TALL_W - 38)
+        self.draw_header(p, st, msg, ((30, 52), (165, 185), (297, 317)),
+                         ((24, 44), (118, 138), (228, 248), (328, 350)), 24, TALL_W - 38)
         y = TALL_HEAD
         for level in self.rows():
             ls = st.levels.get(level) if st else None
@@ -1323,7 +1338,8 @@ class Display(QWidget):
         """2列のカード。表だけを描き、下には何も置かない。"""
         z = self.z
         st, msg = self.numbers_state()
-        self.draw_header(p, st, msg, ((28, 50), (165, 185), (300, 320)), 16, 408)
+        self.draw_header(p, st, msg, ((28, 50), (165, 185), (300, 320)),
+                         ((28, 50), (146, 168), (270, 292), (378, 400)), 16, 408)
         rows = self.rows()
         # ドクロがあるときは2段目を3つに分ける（表示している全カードで同じ位置）
         tokens = bool(st) and any(st.levels[lv].token_ids for lv in rows if lv in st.levels)

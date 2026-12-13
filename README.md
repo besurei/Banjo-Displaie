@@ -22,7 +22,7 @@ A real-time collectible tracker overlay for Banjo-Kazooie speedruns, romhacks, a
 
 - Every number is the **collected count only**. There is no `collected/maximum` display
 - **White** = not complete yet. **Yellow** = complete
-- The same rule applies to each level and to the totals at the top (Jiggies, Notes, Honeycombs)
+- The same rule applies to each level and to the totals at the top (Jiggies, Notes, Honeycombs, and Mumbo Tokens when the game has them)
 - When Banjo Displaie cannot tell the maximum (for example, a romhack on Banjo Recompiled), the number stays white
 
 ### 2. Add to OBS Studio
@@ -112,7 +112,7 @@ Notes:
 
 - どの数字も **取った数だけ** を出します。「取得/上限」の表示はありません
 - **白** = まだそろっていない、**黄色** = そろった（コンプリート）
-- ステージごとの数も、上の合計（ジグソー・オンプ・ハニカム）も同じ決まりです
+- ステージごとの数も、上の合計（ジグソー・オンプ・ハニカム、ある場合はマンボトークン）も同じ決まりです
 - 上限が分からないとき（Banjo Recompiled の改造版など）は、白のままです
 
 ### 2. OBS Studio に重ねる

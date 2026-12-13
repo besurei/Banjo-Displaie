@@ -314,6 +314,17 @@ def test_totals_stay_white_when_limits_are_unknown_or_zero():
     assert st.jiggy_label(0, 0) == ("0", False) and st.note_label(0, 0) == ("0", False)
 
 
+def test_token_total_counts_shown_stages_and_turns_complete():
+    st = _full_clear()
+    assert st.token_total(list(b.LEVEL_IDS)) is None
+    for lv in (1, 2):
+        st.levels[lv].token_ids = [lv * 2 - 1, lv * 2]
+        st.levels[lv].tokens = [True, True]
+    assert st.token_total([1, 2, 3]) == (4, True)
+    st.levels[2].tokens = [True, False]
+    assert st.token_total([1, 2]) == (3, False) and st.token_total([1]) == (2, True)
+
+
 def test_watch_with_same_start_and_different_length_does_not_reset():
     tracker = lm.Tracker()
     tracker.watch = [(0x80311D74, b"abcd"), (0x80311D74, b"abcdefgh")]

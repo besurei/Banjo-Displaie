@@ -146,6 +146,13 @@ class GameState:
         comb = [self.honeycomb_full(s) for s in shown if s.honeycombs and s.honeycomb_limit != 0]
         return tuple(bool(f) and all(f) for f in (jiggy, note, comb))
 
+    def token_total(self, visible: list[int]) -> tuple[int, bool] | None:
+        """上の合計の Mumbo Token（取った数, 全部取ったか）。表示しているステージに無ければ None。"""
+        shown = [self.levels[v] for v in visible if v in self.levels and self.levels[v].token_ids]
+        if not shown:
+            return None
+        return sum(sum(s.tokens) for s in shown), all(sum(s.tokens) >= len(s.token_ids) for s in shown)
+
     def totals(self, visible: list[int]) -> tuple[int, int, int]:
         """合計（ジグソー, オンプ, ハニカム）。
 
