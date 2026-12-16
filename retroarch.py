@@ -552,7 +552,7 @@ class RetroArchReader:
         side = self._limit_ask(st, block)
         if self._filter.push(st) is st and st is not None:
             # 名前は写しに足す（フィルタが持つ値は、次の読みと比べるので変えない）
-            self._state = replace(st, names=dict(self.names))
+            self._state = rd.emulator_state(st, dict(self.names))
         ask = self._next_live()
         if side is not None and ask.kind == "block":  # まとめ読みの合間に 1 つだけ挟む
             ask = side

@@ -46,6 +46,29 @@ def test_honeycomb_ranges_cover_1_to_24_without_overlap():
     assert b.honeycomb_ids(7) == [11, 12]
 
 
+@pytest.mark.parametrize("source", ["pj64", "retroarch", "lighthouse", "recomp"])
+def test_auto_hub_jinjos(source):
+    memo = b.JinjoMemo()
+
+    def read(level, bits, key="hack", map_id=-1):
+        items = [0] * b.ITEM_COUNT
+        items[b.ITEM_JINJOS] = bits
+        st = b.from_raw(bytes(13), bytes(3), bytes(14), items, level, None)
+        st.source, st.current_map = source, map_id
+        return memo.apply(st, key).levels[6]
+
+    assert not read(1, 31).show_jinjos
+    assert not read(11, 31).show_jinjos
+    assert not read(6, 31, map_id=b.MAP_FILE_SELECT).show_jinjos
+    assert not read(6, 0x20).show_jinjos
+    hub = read(6, 4)
+    assert hub.show_jinjos and hub.jinjos == [False, False, True, False, False]
+    assert read(1, 31).jinjos == hub.jinjos
+    assert read(6, 0).jinjos == [False] * 5
+    assert read(1, 0).show_jinjos
+    assert not read(6, 0, key="other").show_jinjos
+
+
 def test_jinjo_bits():
     assert b.jinjo_bits_to_list(0b00101) == [True, False, True, False, False]
 

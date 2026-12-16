@@ -10,7 +10,6 @@ import os
 import struct
 import time
 from ctypes import wintypes as w
-from dataclasses import replace
 from pathlib import Path
 
 import bkdata
@@ -322,5 +321,5 @@ class Pj64Reader(recomp.RecompReader):
         self._step_limits(st, block)
         if self._filter.push(st) is st and st is not None:
             # 名前は写しに足す（フィルタが持つ値は、次の読みと比べるので変えない）
-            self._state = replace(st, names=self._read_names())
+            self._state = rd.emulator_state(st, self._read_names())
         return self._state

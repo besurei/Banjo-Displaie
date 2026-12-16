@@ -6,6 +6,7 @@ N64 のメモリは 32 ビット単位でバイトが入れ替わってホスト
 from __future__ import annotations
 
 import struct
+from dataclasses import replace
 
 import bkdata
 
@@ -138,6 +139,15 @@ def decode(
     else:
         st.current_map = MAP_OUT if level in (0, LEVEL_MENU) else -1
     return st
+
+
+def emulator_state(st: bkdata.GameState, names: dict[int, str]) -> bkdata.GameState:
+    """エミュレーターの確定値に名前と、配置を確認したハブのジンジョーを付ける。"""
+    result = replace(st, names=names)
+    if " ".join(names.get(6, "").upper().split()) == "WITCHLESS WILDS":
+        hub = replace(st.levels[6], hub_jinjos=True)
+        result.levels = {**st.levels, 6: hub}
+    return result
 
 
 def parse_name_table(table: bytes) -> dict[int, int]:

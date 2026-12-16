@@ -67,6 +67,12 @@ class LevelState:
     honeycomb_limit: int | None = None
     token_ids: list[int] = field(default_factory=list)  # このステージの Mumbo Token の番号
     tokens: list[bool] = field(default_factory=list)    # token_ids と同じ順の、取得したか
+    hub_jinjos: bool = False
+    hub_jinjo_bits: int | None = None  # 名前の確定前も連続読みの一致判定に含める
+
+    @property
+    def show_jinjos(self) -> bool:
+        return self.hub_jinjos or self.level not in (6, 11) or self.jinjos is not None
 
     @property
     def note_score(self) -> int:
@@ -222,6 +228,8 @@ def from_raw(
                     # 今いるステージはゲームと同じ「持っている数」（出ると戻る）。最高記録は別に持つ
                     st.notes = held
                     st.notes_best = max(n, held)
+        if lv == current_level == 6 and len(items) > ITEM_JINJOS:
+            st.hub_jinjo_bits = items[ITEM_JINJOS] & 0x1F
         if lv not in (6, 11):
             bits = None
             if jinjo_retention is not None and lv < len(jinjo_retention):
@@ -280,6 +288,7 @@ class JinjoMemo:
 
     def __init__(self):
         self.key = None
+        self.hub_detected = False
         self.seen: dict[int, list[bool]] = {}
         self.jiggies: dict[int, int] = {}
         self.current = 0
@@ -300,6 +309,16 @@ class JinjoMemo:
         # 読み取り元は値が変わらない間、同じ物を返す。書き換えた色を次の周期でゲームの値と取り違えないよう写しに書く
         state = copy.deepcopy(state)
         identity = (state.source, key)
+        if identity != self.key:
+            self.hub_detected = False
+        hub = state.levels.get(6)
+        if hub is not None:
+            # 配置の有無は作品単位。色の記憶とは別に、再入場・ロード後も欄を残す。
+            bits = hub.hub_jinjo_bits if state.current_level == 6 and state.current_map != MAP_FILE_SELECT else None
+            self.hub_detected |= bool(bits)
+            hub.hub_jinjos |= self.hub_detected
+            if hub.hub_jinjos and bits is not None:
+                hub.jinjos = jinjo_bits_to_list(bits)
         if state.current_map == MAP_FILE_SELECT:
             # 選んでいないファイルの値が見えていることがあるので、覚えには入れない
             self.in_file_select = True

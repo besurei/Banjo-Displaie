@@ -70,6 +70,30 @@ def test_n64_slice_unaligned():
     assert r.n64_slice(host[start:start + length], 5 - start, 6) == n64[5:11]
 
 
+def test_witchless_wilds_jinjos():
+    memo = r.bkdata.JinjoMemo()
+
+    def read(level, bits):
+        st = r.decode(block(level=level, jinjo_item=bits), None)
+        st.source = "pj64"
+        live = r.emulator_state(st, {6: "Witchless Wilds"})
+        assert not st.levels[6].show_jinjos
+        assert not live.levels[11].show_jinjos
+        return memo.apply(live, "bk4").levels[6]
+
+    unknown = read(1, 31)
+    assert unknown.show_jinjos and unknown.jinjos is None
+    assert read(6, 0).jinjos == [False] * 5
+    colors = [True, False, False, True, False]
+    assert read(6, 0x29).jinjos == colors
+    assert read(1, 0).jinjos == colors
+    assert read(6, 0).jinjos == [False] * 5
+    assert read(6, 31).jinjos == [True] * 5
+    assert read(1, 0).jinjos == [True] * 5
+    st = r.decode(block(level=6, jinjo_item=31), None)
+    assert not r.emulator_state(st, {6: "HUBB LANDS"}).levels[6].show_jinjos
+
+
 def test_jinjo_real_values():
     assert r.jinjo_by_level(bytes([0x2F]) + bytes(7))[1] == 0x1F  # MM: 5 色全部
     assert r.jinjo_by_level(bytes([0x08]) + bytes(7))[1] == 0x08  # ピンクだけ

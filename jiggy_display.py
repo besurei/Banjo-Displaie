@@ -40,7 +40,7 @@ from recomp import RecompReader
 from recomp_data import MAP_FILE_SELECT
 from ui_dialogs import ObsGuideDialog, SettingsDialog
 
-APP_VERSION = "1.2.1"
+APP_VERSION = "1.2.2"
 RECOMP_ERROR_HOLD = 1.5  # 秒。検索は1秒に1回なので、その間もエラーを出したままにする（ちらつき防止）
 # 読むだけの素材（profiles 等）。exe（PyInstaller）では展開先、開発中はこのフォルダ
 HERE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
@@ -915,7 +915,7 @@ class Display(QWidget):
         """縦長で2段にするステージか。状態の有無で画像の高さが変わらないように、主にステージの種類で決める。"""
         st = self.display_state()
         ls = st.levels.get(level) if st else None
-        if level != 6 or bool(ls and (ls.notes is not None or ls.honeycombs or ls.jinjos is not None)):
+        if level != 6 or bool(ls and (ls.notes is not None or ls.honeycombs or ls.show_jinjos)):
             return True
         # ドクロしか増えないステージは、名前の横に空きがあれば1段のまま（全体の高さを変えない）
         name_w = QFontMetricsF(self._font(22)).horizontalAdvance(self.level_name(level))
@@ -1201,7 +1201,7 @@ class Display(QWidget):
                 combs = honeycomb_icons(ls)
                 if combs:
                     # ジンジョーの無いステージ（Spiral Mountain 等）は右が空くので、数が多くても同じ大きさ
-                    roomy = len(combs) <= 2 or (ls.jinjos is None and level in (6, 11) and not ls.token_ids)
+                    roomy = len(combs) <= 2 or (not ls.show_jinjos and not ls.token_ids)
                     r = self.z(13) if roomy else self.z(8)
                     if not roomy and token_col:  # ドクロがあると欄が狭いので、収まる大きさにする
                         r = min(r, (hc_col - self.z(6)) / (2.1 * len(combs) - 0.1))
@@ -1213,7 +1213,7 @@ class Display(QWidget):
                     self.draw_image(p, "token", x_token + self.z(10), y + row_h / 2, self.z(11))
                     self.outlined_text(p, x_token + self.z(26), ny, label, f_num,
                                        JIGGY_RGB if full else "#ffffff")
-                if ls.jinjos is not None or level not in (6, 11):
+                if ls.show_jinjos:
                     self.draw_jinjos(p, x_jin, y + row_h / 2, ls.jinjos)
             y += row_h
 
@@ -1315,7 +1315,7 @@ class Display(QWidget):
                 if ls.notes is not None:
                     self.draw_note_count(p, st, ls, 40, 57, cy, 70)
                 combs = honeycomb_icons(ls)
-                jinjo_row = ls.jinjos is not None or level not in (6, 11)
+                jinjo_row = ls.show_jinjos
                 # ドクロはハニカムとジンジョーの間。3個以上のハニカムは、間に入るように小さくする
                 radius, step = 11.0, 23.1
                 if ls.token_ids and jinjo_row and len(combs) > 2:
@@ -1366,7 +1366,7 @@ class Display(QWidget):
                 self.draw_token_count(p, ls, x + 182, x + 197, y + 50, 36)
             for k, got in enumerate(honeycomb_icons(ls)):
                 self.honey_icon(p, z(x + 26 + k * 20), z(y + 79), z(9.5), got)
-            if ls.jinjos is not None or level not in (6, 11):
+            if ls.show_jinjos:
                 self.draw_jinjos(p, z(x + 88), z(y + 79), ls.jinjos)
         end = VT_HEAD + ((len(rows) + 1) // 2) * CARD_H
         self.draw_status(p, 12, end, CARD_W * 2 - 24)
