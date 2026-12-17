@@ -117,6 +117,59 @@ def test_settings_dialog_realtime_sync_and_batch_stages(display):
     assert any("Banjo-Kazooie" in label for _, label in display.available_profiles())
 
 
+def test_settings_dialog_selection_states_and_text_size(display):
+    import ui_dialogs
+
+    display.open_settings()
+    dlg = display._settings_dlg
+
+    # 濃さのプリセットは今の値だけが選択中。同じものを押し直しても外れない
+    dlg.btn_op_50.click()
+    assert dlg.btn_op_50.isChecked() and not dlg.btn_op_0.isChecked()
+    dlg.btn_op_50.click()
+    assert dlg.btn_op_50.isChecked()
+    dlg.slider_opacity.setValue(30)
+    assert not any(b.isChecked() for b in (dlg.btn_op_0, dlg.btn_op_50, dlg.btn_op_100))
+
+    # 表示中の数
+    assert dlg.lbl_stage_count.text() == i18n.t("stages_count", shown=11, total=11)
+    dlg._stage_checks[1].setChecked(False)
+    assert dlg.lbl_stage_count.text() == i18n.t("stages_count", shown=10, total=11)
+
+    # Ctrl+＋ / Ctrl+− / Ctrl+0 で設定画面の文字の大きさが変わり、保存される
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    ctrl = Qt.KeyboardModifier.ControlModifier
+    assert ui_dialogs._ui_font_px(display) == ui_dialogs.UI_FONT_DEFAULT
+    QTest.keyClick(dlg, Qt.Key.Key_Plus, ctrl)
+    QTest.keyClick(dlg, Qt.Key.Key_Semicolon, ctrl)  # 日本語配列の「＋」のキー
+    assert display.settings["ui_font_px"] == ui_dialogs.UI_FONT_DEFAULT + 2
+    assert f"font-size: {ui_dialogs.UI_FONT_DEFAULT + 2}px" in dlg.styleSheet()
+    QTest.keyClick(dlg, Qt.Key.Key_Minus, ctrl)
+    assert display.settings["ui_font_px"] == ui_dialogs.UI_FONT_DEFAULT + 1
+    display._flush_settings()
+    assert jd.load_settings()["ui_font_px"] == ui_dialogs.UI_FONT_DEFAULT + 1
+    QTest.keyClick(dlg, Qt.Key.Key_0, ctrl)
+    assert display.settings["ui_font_px"] == ui_dialogs.UI_FONT_DEFAULT
+    display.settings["ui_font_px"] = 99
+    assert ui_dialogs._ui_font_px(display) == ui_dialogs.UI_FONT_MAX
+    assert pathlib.Path(ui_dialogs._check_png_path()).is_file()
+
+    # フォーカスの無いスライダーの上でホイールを回しても値は変わらない（ページのスクロールに回る）
+    from PySide6.QtCore import QPoint, QPointF
+    from PySide6.QtGui import QWheelEvent
+
+    dlg.tabs.setCurrentIndex(0)
+    dlg.slider_zoom.clearFocus()
+    before = display.zoom()
+    pos = QPointF(dlg.slider_zoom.rect().center())
+    ev = QWheelEvent(pos, QPointF(dlg.slider_zoom.mapToGlobal(pos.toPoint())), QPoint(0, 0), QPoint(0, 120),
+                     Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False)
+    QApplication.sendEvent(dlg.slider_zoom, ev)
+    assert display.zoom() == before
+
+
 def test_obs_guide_dialog_tracks_dimensions_and_sample(display):
     display.open_obs_guide()
     obs = display._obs_dlg

@@ -5,11 +5,13 @@
 """
 from __future__ import annotations
 
+import string
+import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QPalette
+from PySide6.QtCore import QEvent, QObject, QPointF, Qt, QTimer, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QImage, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -40,54 +42,65 @@ from overlay_server import DEFAULT_PORT
 if TYPE_CHECKING:
     from jiggy_display import Display
 
-DIALOG_QSS = """
+# 色の役割: 金色（ACCENT）は「選択中・主な操作・状態」にだけ使い、見出しや飾りには使わない。
+# 選択中は「全周の枠＋薄い金色の地＋金色の印」の3つで示す（視野が狭くても気づけるように）。
+# Qt のスタイルシートには遷移がないので、押す・乗る・フォーカスはすべて即時に切り替える
+# （設定画面は頻繁に触るため、動きは足さない）。
+DIALOG_QSS_TEMPLATE = string.Template("""
+QWidget {
+    font-size: ${fs}px;
+}
 QDialog {
     background-color: #1e2128;
     color: #edf0f5;
-    font-size: 13px;
 }
 QTabWidget::pane {
     border: 1px solid #353b47;
     background-color: #242831;
     border-radius: 6px;
-    padding: 4px;
+    padding: 6px;
+    top: -1px;
 }
 QTabBar::tab {
     background-color: #1a1d23;
     color: #a6b0c3;
     border: 1px solid #353b47;
-    border-bottom: none;
     padding: 7px 14px;
-    margin-right: 3px;
+    margin-right: 4px;
     border-top-left-radius: 6px;
     border-top-right-radius: 6px;
     font-weight: 600;
 }
 QTabBar::tab:selected {
-    background-color: #242831;
-    color: #ffffff;
-    border-color: #4b5568;
+    background-color: #3a321c;
+    color: #ffd666;
+    border: 1px solid #e3a72b;
 }
 QTabBar::tab:hover:!selected {
     background-color: #2a2f3a;
-    color: #dce2ec;
+    color: #edf0f5;
+    border-color: #4b5568;
+}
+QTabBar::tab:focus {
+    color: #ffffff;
 }
 QGroupBox {
-    border: 1px solid #383f4d;
-    border-radius: 6px;
-    margin-top: 10px;
-    padding: 14px 12px 10px 12px;
-    font-weight: 600;
-    color: #d8dee9;
+    border: none;
+    border-top: 1px solid #353b47;
+    margin-top: ${gap}px;
+    padding: ${pad_top}px 4px 4px 4px;
+    font-weight: 700;
+    font-size: ${fs_head}px;
+    color: #edf0f5;
 }
 QGroupBox::title {
     subcontrol-origin: margin;
     subcontrol-position: top left;
-    left: 10px;
-    top: 2px;
-    padding: 0 6px;
+    left: 0px;
+    top: 0px;
+    padding: 0 8px 0 0;
     background-color: #242831;
-    color: #f5c242;
+    color: #edf0f5;
 }
 QLabel {
     color: #e5e9f0;
@@ -95,8 +108,26 @@ QLabel {
     background: transparent;
 }
 QLabel[muted="true"] {
-    color: #9ba5b7;
-    font-size: 12px;
+    color: #a3adbf;
+    font-size: ${fs_small}px;
+}
+QLabel[info="true"] {
+    color: #edf0f5;
+    font-weight: 600;
+}
+QLabel[target="true"] {
+    color: #edf0f5;
+    font-weight: 700;
+    font-size: ${fs_head}px;
+}
+QLabel[count="true"] {
+    color: #ffd666;
+    font-weight: 700;
+}
+QLabel[dimVal="true"] {
+    color: #ffd666;
+    font-weight: 700;
+    font-size: ${fs_big}px;
 }
 QFrame[card="true"] {
     background-color: #262b35;
@@ -120,14 +151,28 @@ QLineEdit, QSpinBox, QComboBox {
     border-radius: 4px;
     padding: 4px 8px;
     min-height: 22px;
+    selection-background-color: #e3a72b;
+    selection-color: #14161a;
+}
+QLineEdit:hover, QSpinBox:hover, QComboBox:hover {
+    border-color: #5a6477;
+}
+QLineEdit:focus, QSpinBox:focus, QComboBox:focus {
+    border: 1px solid #e8edf5;
 }
 QLineEdit:read-only {
     color: #cfd6e4;
+    background-color: #1b1e24;
+}
+QSpinBox {
+    font-weight: 700;
 }
 QComboBox QAbstractItemView {
     background-color: #1f232b;
     color: #edf0f5;
-    selection-background-color: #3b4b66;
+    border: 1px solid #3e4656;
+    selection-background-color: #3a321c;
+    selection-color: #ffd666;
 }
 QPushButton {
     background-color: #323846;
@@ -142,8 +187,24 @@ QPushButton:hover {
     background-color: #3e4657;
     border-color: #637089;
 }
+QPushButton:focus {
+    border: 1px solid #e8edf5;
+}
 QPushButton:pressed {
-    background-color: #282d38;
+    background-color: #252a33;
+    border-color: #637089;
+    padding-top: 6px;
+    padding-bottom: 4px;
+}
+QPushButton:disabled {
+    background-color: #262a32;
+    color: #6c7486;
+    border-color: #323845;
+}
+QPushButton:checked {
+    background-color: #3a321c;
+    color: #ffd666;
+    border: 1px solid #e3a72b;
 }
 QPushButton[accent="true"] {
     background-color: #d99b1e;
@@ -153,9 +214,90 @@ QPushButton[accent="true"] {
 QPushButton[accent="true"]:hover {
     background-color: #ebb030;
 }
+QPushButton[accent="true"]:focus {
+    border: 1px solid #ffffff;
+}
+QPushButton[accent="true"]:pressed {
+    background-color: #c48a16;
+}
+QPushButton[accent="true"]:disabled {
+    background-color: #4a4030;
+    color: #8f8670;
+    border-color: #4a4030;
+}
 QRadioButton, QCheckBox {
-    spacing: 8px;
+    spacing: 10px;
     color: #edf0f5;
+}
+QRadioButton {
+    background-color: #1f232b;
+    border: 1px solid #353b47;
+    border-radius: 6px;
+    padding: 7px 10px;
+}
+QRadioButton:hover {
+    background-color: #2a2f3a;
+    border-color: #5a6477;
+}
+QRadioButton:checked {
+    background-color: #3a321c;
+    border: 1px solid #e3a72b;
+    color: #ffffff;
+    font-weight: 700;
+}
+QRadioButton:focus {
+    border: 1px dashed #e8edf5;
+}
+QRadioButton::indicator {
+    width: 12px;
+    height: 12px;
+    border-radius: 8px;
+    border: 2px solid #6b7790;
+    background-color: #171a20;
+}
+QRadioButton::indicator:checked {
+    border: 5px solid #f5c242;
+    width: 6px;
+    height: 6px;
+    background-color: #14161a;
+}
+QCheckBox::indicator {
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    border: 2px solid #6b7790;
+    background-color: #171a20;
+}
+QCheckBox::indicator:hover {
+    border-color: #a3adbf;
+}
+QCheckBox::indicator:checked {
+    border: 2px solid #f5c242;
+    background-color: #f5c242;
+    image: url("${check_png}");
+}
+QCheckBox:focus {
+    color: #ffffff;
+    text-decoration: underline;
+}
+QCheckBox[stageRow="true"] {
+    padding: 5px 8px;
+    border: 1px solid transparent;
+    border-radius: 5px;
+}
+QCheckBox[stageRow="true"]:hover {
+    background-color: #262b35;
+    border-color: #3a4150;
+}
+QCheckBox[stageRow="true"]:unchecked {
+    color: #7d8698;
+}
+QCheckBox[stageRow="true"]:focus {
+    border: 1px dashed #e8edf5;
+    text-decoration: none;
+}
+QSlider {
+    min-height: 22px;
 }
 QSlider::groove:horizontal {
     height: 6px;
@@ -169,20 +311,173 @@ QSlider::sub-page:horizontal {
 }
 QSlider::handle:horizontal {
     background: #f5c242;
-    border: 1px solid #1e2128;
-    width: 16px;
+    border: 2px solid #1e2128;
+    width: 14px;
     margin: -6px 0;
-    border-radius: 8px;
+    border-radius: 9px;
+}
+QSlider::handle:horizontal:hover {
+    background: #ffd666;
+}
+QSlider::handle:horizontal:focus {
+    border: 2px solid #ffffff;
 }
 QScrollArea {
     border: 1px solid #353b47;
     border-radius: 5px;
     background-color: #1b1e24;
 }
-"""
+QScrollArea[page="true"] {
+    border: none;
+    background: transparent;
+}
+QScrollBar:vertical {
+    background: #1b1e24;
+    width: 10px;
+    margin: 0;
+}
+QScrollBar::handle:vertical {
+    background: #3e4656;
+    min-height: 24px;
+    border-radius: 5px;
+}
+QScrollBar::handle:vertical:hover {
+    background: #5a6477;
+}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+    height: 0;
+}
+QToolTip {
+    background-color: #2a2f3a;
+    color: #edf0f5;
+    border: 1px solid #4b5568;
+}
+""")
+
+# 設定画面の文字の大きさ（px）。Ctrl+＋− / Ctrl+0 で変え、settings.json の ui_font_px に保存する。
+UI_FONT_DEFAULT = 13
+UI_FONT_MIN = 11
+UI_FONT_MAX = 20
+
+_STYLED_DIALOGS: list = []
 
 
-def _apply_dark_style(dialog: QDialog) -> None:
+def _ui_font_px(display: Display | None) -> int:
+    try:
+        px = int((display.settings if display is not None else {}).get("ui_font_px", UI_FONT_DEFAULT))
+    except (TypeError, ValueError):
+        px = UI_FONT_DEFAULT
+    return max(UI_FONT_MIN, min(UI_FONT_MAX, px))
+
+
+def _check_png_path() -> str:
+    """チェック印の画像を一度だけ描いて一時フォルダに置く（QSS は data URI を読めないため）。"""
+    out = Path(tempfile.gettempdir()) / "banjo_displaie_ui" / "check.png"
+    if not out.is_file():
+        out.parent.mkdir(parents=True, exist_ok=True)
+        img = QImage(32, 32, QImage.Format.Format_ARGB32)
+        img.fill(Qt.GlobalColor.transparent)
+        p = QPainter(img)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pen = QPen(QColor("#14161a"), 5)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        p.drawPolyline([QPointF(7, 17), QPointF(13, 23), QPointF(25, 9)])
+        p.end()
+        img.save(str(out), "PNG")
+    return out.as_posix()
+
+
+def dialog_qss(font_px: int = UI_FONT_DEFAULT) -> str:
+    fs = max(UI_FONT_MIN, min(UI_FONT_MAX, int(font_px)))
+    return DIALOG_QSS_TEMPLATE.substitute(
+        fs=fs,
+        fs_small=fs - 1,
+        fs_head=fs + 1,
+        fs_big=fs + 5,
+        gap=fs + 10,  # 見出しの上は広く、下は狭く（見出しが下の中身に属して見えるように）
+        pad_top=fs - 3,
+        check_png=_check_png_path(),
+    )
+
+
+def _status_dot(color: str) -> str:
+    """状態の丸（文字の「●」ではなく、角丸の箱で描く）。"""
+    return f"background-color: {color}; border-radius: 5px; border: none;"
+
+
+def _scroll_page(page: QWidget) -> QScrollArea:
+    """タブの中身を縦スクロールで包む。窓を小さくしても部品が潰れず、はみ出た分はスクロールで見られる。"""
+    page.setObjectName("tabPage")
+    page.setStyleSheet("QWidget#tabPage { background: transparent; }")
+    area = QScrollArea()
+    area.setProperty("page", True)
+    area.setWidgetResizable(True)
+    area.setFrameShape(QFrame.Shape.NoFrame)
+    area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)  # 長い訳語でも右端へ届くように
+    area.setWidget(page)
+    area.viewport().setAutoFillBackground(False)
+    return area
+
+
+def _make_dot() -> QLabel:
+    dot = QLabel()
+    dot.setFixedSize(10, 10)
+    return dot
+
+
+def _step_text_size(display: Display, delta: int) -> None:
+    cur = _ui_font_px(display)
+    new = UI_FONT_DEFAULT if delta == 0 else max(UI_FONT_MIN, min(UI_FONT_MAX, cur + delta))
+    if new == cur:
+        return
+    display.settings["ui_font_px"] = new
+    display._schedule_save_settings()
+    for dlg in list(_STYLED_DIALOGS):
+        try:
+            dlg.setStyleSheet(dialog_qss(new))
+            if hasattr(dlg, "fit_width") and dlg.isVisible():
+                dlg.fit_width()
+        except RuntimeError:  # 破棄済み
+            _STYLED_DIALOGS.remove(dlg)
+
+
+def _handle_text_size_key(display: Display, ev) -> bool:
+    """Ctrl+＋ / Ctrl+− / Ctrl+0 で設定画面の文字の大きさを変える。
+    キーの見分け方はメイン画面の拡大（jiggy_display.Display.keyPressEvent）と同じにする。"""
+    if not ev.modifiers() & Qt.KeyboardModifier.ControlModifier:
+        return False
+    key = ev.key()
+    if key in (Qt.Key.Key_Plus, Qt.Key.Key_Semicolon, Qt.Key.Key_Equal):
+        _step_text_size(display, +1)
+    elif key == Qt.Key.Key_Minus:
+        _step_text_size(display, -1)
+    elif key == Qt.Key.Key_0:
+        _step_text_size(display, 0)
+    else:
+        return False
+    return True
+
+
+class _WheelGuard(QObject):
+    """スクロールするタブの中で、ホイールが通りがかりのスライダー・数値・選択欄を変えないようにする。
+    フォーカスがある（クリックやキーで選んだ）ときだけホイールで変わり、それ以外はページのスクロールに回す。"""
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.Type.Wheel and isinstance(obj, QWidget) and not obj.hasFocus():
+            ev.ignore()  # 無視して返すと、親（スクロール領域）へ渡る
+            return True
+        return super().eventFilter(obj, ev)
+
+
+def _guard_wheel(guard: QObject, *widgets: QWidget) -> None:
+    for w in widgets:
+        w.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        w.installEventFilter(guard)
+
+
+def _apply_dark_style(dialog: QDialog, display: Display | None = None) -> None:
     fusion = QStyleFactory.create("Fusion")
     if fusion is not None:
         dialog.setStyle(fusion)
@@ -200,7 +495,9 @@ def _apply_dark_style(dialog: QDialog) -> None:
     pal.setColor(QPalette.ColorRole.Highlight, QColor("#e3a72b"))
     pal.setColor(QPalette.ColorRole.HighlightedText, QColor("#14161a"))
     dialog.setPalette(pal)
-    dialog.setStyleSheet(DIALOG_QSS)
+    dialog.setStyleSheet(dialog_qss(_ui_font_px(display)))
+    if display is not None:
+        _STYLED_DIALOGS.append(dialog)
 
 
 def _esc_amp(text: str) -> str:
@@ -230,13 +527,49 @@ class SettingsDialog(QDialog):
         self._stage_checks: dict[int, QCheckBox] = {}
         self._profile_files: list[str] = []
         self._icon_rows: dict[str, tuple[QLabel, QLabel, QLabel, QPushButton, QPushButton]] = {}
-        _apply_dark_style(self)
+        self._first_show = True
+        _apply_dark_style(self, display)
         self.setMinimumWidth(520)
-        self.setMinimumHeight(640)
-        self.resize(550, 660)
+        self.setMinimumHeight(460)
         self._build_ui()
+        self._wheel_guard = _WheelGuard(self)
+        _guard_wheel(
+            self._wheel_guard,
+            self.slider_zoom, self.spin_zoom, self.slider_opacity, self.spin_opacity,
+            self.cmb_lang, self.cmb_profile,
+        )
         self.retranslate()
         self.sync_from_display()
+
+    def keyPressEvent(self, ev):
+        if not _handle_text_size_key(self.display, ev):
+            super().keyPressEvent(ev)
+
+    def showEvent(self, ev):
+        # 中身の推奨の高さ（アイコン一覧）に引っ張られて縦長に開かないよう、初回だけ大きさを決める
+        if self._first_show:
+            self._first_show = False
+            self.resize(max(self.minimumSizeHint().width(), 560), 740)
+        super().showEvent(ev)
+        self.fit_width()
+
+    def fit_width(self):
+        """スクロールで包んだタブの中身が横に収まる幅まで、窓を広げる（狭めはしない）。
+        長い訳語や大きい文字で横スクロールが出るのを避ける。画面の幅は超えない。"""
+        need = 0
+        for i in range(self.tabs.count()):
+            area = self.tabs.widget(i)
+            if isinstance(area, QScrollArea) and area.widget() is not None:
+                need = max(need, area.widget().minimumSizeHint().width())
+        if not need:
+            return
+        extra = self.width() - self.tabs.currentWidget().width() + 16  # 枠・余白・縦スクロールの分
+        target = need + extra
+        screen = self.screen()
+        if screen is not None:
+            target = min(target, screen.availableGeometry().width() - 40)
+        if self.width() < target:
+            self.resize(target, self.height())
 
     def _build_ui(self):
         root = QVBoxLayout(self)
@@ -276,7 +609,9 @@ class SettingsDialog(QDialog):
         self.spin_zoom = QSpinBox()
         self.spin_zoom.setRange(50, 300)
         self.spin_zoom.setSuffix("%")
-        self.spin_zoom.setFixedWidth(78)
+        self.spin_zoom.setFixedWidth(72)
+        self.spin_zoom.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)  # 矢印は隣のスライダーと重複。↑↓キーは使える
+        self.spin_zoom.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.btn_zoom_reset = QPushButton()
         row_zoom.addWidget(self.lbl_zoom)
         row_zoom.addWidget(self.slider_zoom, 1)
@@ -284,7 +619,9 @@ class SettingsDialog(QDialog):
         row_zoom.addWidget(self.btn_zoom_reset)
         sl.addLayout(row_zoom)
         self.lbl_obs_size = QLabel()
-        self.lbl_obs_size.setStyleSheet("color: #f5c242; font-weight: 600;")
+        self.lbl_obs_size.setProperty("info", True)
+        self.lbl_obs_size.setWordWrap(True)
+        self.lbl_obs_size.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         sl.addWidget(self.lbl_obs_size)
         self.lbl_shortcut = QLabel()
         self.lbl_shortcut.setProperty("muted", True)
@@ -307,7 +644,9 @@ class SettingsDialog(QDialog):
         self.spin_opacity = QSpinBox()
         self.spin_opacity.setRange(0, 100)
         self.spin_opacity.setSuffix("%")
-        self.spin_opacity.setFixedWidth(78)
+        self.spin_opacity.setFixedWidth(72)
+        self.spin_opacity.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
+        self.spin_opacity.setAlignment(Qt.AlignmentFlag.AlignCenter)
         row_op.addWidget(self.lbl_opacity)
         row_op.addWidget(self.slider_opacity, 1)
         row_op.addWidget(self.spin_opacity)
@@ -316,6 +655,10 @@ class SettingsDialog(QDialog):
         self.btn_op_0 = QPushButton()
         self.btn_op_50 = QPushButton()
         self.btn_op_100 = QPushButton()
+        # 今の濃さと同じプリセットは「選択中」の見た目にする（押した結果がボタンのそばでも分かる）
+        self._op_presets = {0: self.btn_op_0, 50: self.btn_op_50, 100: self.btn_op_100}
+        for b in self._op_presets.values():
+            b.setCheckable(True)
         self.btn_op_0.clicked.connect(lambda: self.display.choose_opacity(0))
         self.btn_op_50.clicked.connect(lambda: self.display.choose_opacity(50))
         self.btn_op_100.clicked.connect(lambda: self.display.choose_opacity(100))
@@ -345,9 +688,13 @@ class SettingsDialog(QDialog):
         row_lang.addWidget(self.cmb_lang)
         row_lang.addStretch()
         wl.addLayout(row_lang)
+        self.lbl_text_size_hint = QLabel()
+        self.lbl_text_size_hint.setProperty("muted", True)
+        self.lbl_text_size_hint.setWordWrap(True)
+        wl.addWidget(self.lbl_text_size_hint)
         dl.addWidget(self.grp_win)
         dl.addStretch()
-        self.tabs.addTab(tab_disp, "")
+        self.tabs.addTab(_scroll_page(tab_disp), "")
 
         # ---- タブ 2: アイコン ----
         tab_icons = QWidget()
@@ -375,7 +722,7 @@ class SettingsDialog(QDialog):
         irl = QVBoxLayout(self.grp_icon_rom)
         irl.setSpacing(8)
         row_rom_st = QHBoxLayout()
-        self.lbl_rom_dot = QLabel("●")
+        self.lbl_rom_dot = _make_dot()
         self.lbl_rom_status = QLabel()
         self.lbl_rom_status.setWordWrap(True)
         row_rom_st.addWidget(self.lbl_rom_dot)
@@ -412,12 +759,11 @@ class SettingsDialog(QDialog):
         row_custom_top.addWidget(self.btn_custom_reset_all)
         ill.addLayout(row_custom_top)
 
-        self.icon_scroll = QScrollArea()
-        self.icon_scroll.setWidgetResizable(True)
-        self.icon_host = QWidget()
-        self.icon_host.setStyleSheet("background-color: #1b1e24;")
+        # 一覧は 9 行固定なので内側にスクロールを作らず、タブ全体の 1 本のスクロールにまとめる
+        self.icon_host = QFrame()
+        self.icon_host.setProperty("dimBox", True)
         icon_list_layout = QVBoxLayout(self.icon_host)
-        icon_list_layout.setContentsMargins(4, 6, 4, 6)  # 9 行で縦の棒が出ても、横の棒が出ない余白
+        icon_list_layout.setContentsMargins(8, 6, 8, 6)
         icon_list_layout.setSpacing(6)
         for name in icon_extract.ICON_NAMES:
             row = QHBoxLayout()
@@ -440,18 +786,17 @@ class SettingsDialog(QDialog):
             row.addWidget(btn_reset)
             icon_list_layout.addLayout(row)
             self._icon_rows[name] = (lbl_thumb, lbl_name, lbl_src, btn_pick, btn_reset)
-        icon_list_layout.addStretch()
-        self.icon_scroll.setWidget(self.icon_host)
-        ill.addWidget(self.icon_scroll, 1)
-        il.addWidget(self.grp_icon_list, 1)
-        self.tabs.addTab(tab_icons, "")
+        ill.addWidget(self.icon_host)
+        il.addWidget(self.grp_icon_list)
+        il.addStretch()
+        self.tabs.addTab(_scroll_page(tab_icons), "")
 
         # ---- タブ 3: 表示するステージ ----
         tab_stages = QWidget()
         stl = QVBoxLayout(tab_stages)
         stl.setSpacing(8)
         self.lbl_stages_target = QLabel()
-        self.lbl_stages_target.setStyleSheet("font-weight: 600; color: #f5c242;")
+        self.lbl_stages_target.setProperty("target", True)
         self.lbl_stages_target.setWordWrap(True)
         stl.addWidget(self.lbl_stages_target)
         self.lbl_stages_hint = QLabel()
@@ -478,6 +823,10 @@ class SettingsDialog(QDialog):
         self.btn_reset_auto.clicked.connect(self.display.reset_levels)
         row_stage_btns.addWidget(self.btn_show_all)
         row_stage_btns.addWidget(self.btn_hide_all)
+        self.lbl_stage_count = QLabel()
+        self.lbl_stage_count.setProperty("count", True)
+        row_stage_btns.addSpacing(6)
+        row_stage_btns.addWidget(self.lbl_stage_count)
         row_stage_btns.addStretch()
         row_stage_btns.addWidget(self.btn_reset_auto)
         stl.addLayout(row_stage_btns)
@@ -548,7 +897,7 @@ class SettingsDialog(QDialog):
         hl.addLayout(row_help)
         al.addWidget(self.grp_help)
         al.addStretch()
-        self.tabs.addTab(tab_adv, "")
+        self.tabs.addTab(_scroll_page(tab_adv), "")
 
         # ---- 下部ボタン ----
         bottom = QHBoxLayout()
@@ -582,6 +931,7 @@ class SettingsDialog(QDialog):
         self.grp_win.setTitle(_esc_amp(t("sec_window")))
         self.chk_on_top.setText(t("menu_on_top"))
         self.lbl_lang.setText(t("lbl_language"))
+        self.lbl_text_size_hint.setText(t("lbl_dialog_text_size_hint"))
         # アイコンタブ
         self.grp_icon_mode.setTitle(_esc_amp(t("sec_icon_mode")))
         for code, rb in self.rb_icon_mode.items():
@@ -626,6 +976,8 @@ class SettingsDialog(QDialog):
         if self.layout() is not None:
             self.layout().invalidate()
             self.layout().activate()
+        if self.isVisible():
+            self.fit_width()
 
     def sync_from_display(self):
         self._syncing = True
@@ -643,6 +995,8 @@ class SettingsDialog(QDialog):
             op = int(self.display.settings.get("bg_opacity", 0))
             self.slider_opacity.setValue(op)
             self.spin_opacity.setValue(op)
+            for val, btn in self._op_presets.items():
+                btn.setChecked(op == val)
 
             self.chk_on_top.setChecked(bool(self.display.settings.get("on_top")))
             idx = self.cmb_lang.findData(i18n.current())
@@ -657,11 +1011,11 @@ class SettingsDialog(QDialog):
             ext_dir = self.display.extracted_icon_dir()
             rom_ready = self.display.has_extracted_icons()
             if rom_ready:
-                self.lbl_rom_dot.setStyleSheet("color: #3ddc84; font-size: 13px;")
+                self.lbl_rom_dot.setStyleSheet(_status_dot("#3ddc84"))
                 found = sum((ext_dir / f"{n}.png").is_file() for n in icon_extract.ICON_NAMES)
                 self.lbl_rom_status.setText(t("icon_rom_ready", n=found, total=len(icon_extract.ICON_NAMES)))
             else:
-                self.lbl_rom_dot.setStyleSheet("color: #8b95a5; font-size: 13px;")
+                self.lbl_rom_dot.setStyleSheet(_status_dot("#8b95a5"))
                 self.lbl_rom_status.setText(t("icon_rom_empty"))
             lh_o2r = self.display.detected_bk_o2r()
             self.btn_import_lh.setVisible(lh_o2r is not None)
@@ -732,6 +1086,7 @@ class SettingsDialog(QDialog):
             self._stage_checks.clear()
             for lv in order:
                 cb = QCheckBox()
+                cb.setProperty("stageRow", True)
                 cb.toggled.connect(lambda checked, v=lv: self._on_stage_toggled(v, checked))
                 self._stage_checks[lv] = cb
                 self.stage_list_layout.addWidget(cb)
@@ -739,6 +1094,8 @@ class SettingsDialog(QDialog):
         for lv, cb in self._stage_checks.items():
             cb.setText(self.display.level_name(lv))
             cb.setChecked(lv in shown)
+        n_shown = sum(1 for lv in order if lv in shown)
+        self.lbl_stage_count.setText(t("stages_count", shown=n_shown, total=len(order)))
 
     def _on_layout_toggled(self, code: str, checked: bool):
         if not self._syncing and checked:
@@ -794,12 +1151,16 @@ class ObsGuideDialog(QDialog):
     def __init__(self, display: Display):
         super().__init__(display)
         self.display = display
-        _apply_dark_style(self)
+        _apply_dark_style(self, display)
         self.setMinimumWidth(520)
         self.setMinimumHeight(490)
         self.resize(550, 510)
         self._build_ui()
         self.sync_from_display()
+
+    def keyPressEvent(self, ev):
+        if not _handle_text_size_key(self.display, ev):
+            super().keyPressEvent(ev)
 
     def _build_ui(self):
         root = QVBoxLayout(self)
@@ -811,7 +1172,7 @@ class ObsGuideDialog(QDialog):
         self.status_frame.setProperty("card", True)
         sl = QHBoxLayout(self.status_frame)
         sl.setContentsMargins(10, 8, 10, 8)
-        self.lbl_server_dot = QLabel("●")
+        self.lbl_server_dot = _make_dot()
         self.lbl_server_text = QLabel()
         self.lbl_server_text.setWordWrap(True)
         sl.addWidget(self.lbl_server_dot)
@@ -866,7 +1227,7 @@ class ObsGuideDialog(QDialog):
         self.lbl_w_cap = QLabel()
         self.lbl_w_cap.setProperty("muted", True)
         self.lbl_w_val = QLabel()
-        self.lbl_w_val.setStyleSheet("font-size: 18px; font-weight: 700; color: #f5c242;")
+        self.lbl_w_val.setProperty("dimVal", True)
         self.btn_copy_w = QPushButton()
         self.btn_copy_w.clicked.connect(
             lambda: _copy_text(self.lbl_w_val.text(), self.btn_copy_w)
@@ -884,7 +1245,7 @@ class ObsGuideDialog(QDialog):
         self.lbl_h_cap = QLabel()
         self.lbl_h_cap.setProperty("muted", True)
         self.lbl_h_val = QLabel()
-        self.lbl_h_val.setStyleSheet("font-size: 18px; font-weight: 700; color: #f5c242;")
+        self.lbl_h_val.setProperty("dimVal", True)
         self.btn_copy_h = QPushButton()
         self.btn_copy_h.clicked.connect(
             lambda: _copy_text(self.lbl_h_val.text(), self.btn_copy_h)
@@ -926,10 +1287,10 @@ class ObsGuideDialog(QDialog):
         self.setWindowTitle(t("obs_title"))
         ok = not self.display.server_failed and self.display.server is not None
         if ok:
-            self.lbl_server_dot.setStyleSheet("color: #3ddc84; font-size: 14px;")
+            self.lbl_server_dot.setStyleSheet(_status_dot("#3ddc84"))
             self.lbl_server_text.setText(t("obs_server_ok", port=DEFAULT_PORT))
         else:
-            self.lbl_server_dot.setStyleSheet("color: #ff6b6b; font-size: 14px;")
+            self.lbl_server_dot.setStyleSheet(_status_dot("#ff6b6b"))
             self.lbl_server_text.setText(t("obs_server_err", port=DEFAULT_PORT))
 
         self.lbl_intro.setText(t("obs_intro"))
