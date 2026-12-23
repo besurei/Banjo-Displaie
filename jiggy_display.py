@@ -41,7 +41,7 @@ from recomp import RecompReader
 from recomp_data import MAP_FILE_SELECT
 from ui_dialogs import OPACITY_PRESETS, ObsGuideDialog, SettingsDialog, opacity_label
 
-APP_VERSION = "1.2.3"
+APP_VERSION = "1.2.4"
 RECOMP_ERROR_HOLD = 1.5  # 秒。検索は1秒に1回なので、その間もエラーを出したままにする（ちらつき防止）
 # 読むだけの素材（profiles 等）。exe（PyInstaller）では展開先、開発中はこのフォルダ
 HERE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))

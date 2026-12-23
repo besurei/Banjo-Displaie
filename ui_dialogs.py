@@ -598,6 +598,7 @@ class _FocusTabBar(QTabBar):
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
+        self.setDrawBase(False)  # 標準のタブと違い、既定では選んでいないタブの上に下地の線が出る
         self.keyboard_focus = False
 
     def _set_keyboard_focus(self, on: bool):

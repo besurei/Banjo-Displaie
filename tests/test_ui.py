@@ -826,3 +826,8 @@ def test_size_does_not_move_while_notes_and_tokens_go_up(display):
             display.choose_layout(mode)
             seen.setdefault(mode, set()).add((display.content_size().width(), display.content_size().height()))
     assert all(len(sizes) == 1 for sizes in seen.values()), seen
+
+
+def test_settings_tabs_have_no_base_line(display):
+    display.open_settings()
+    assert not display._settings_dlg.tabs.tabBar().drawBase()
