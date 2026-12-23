@@ -10,8 +10,8 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QEvent, QObject, QPointF, Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QImage, QPainter, QPalette, QPen
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, Qt, QTimer, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QFontMetrics, QImage, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -22,13 +22,16 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QLineEdit,
     QPushButton,
     QRadioButton,
     QScrollArea,
     QSlider,
     QSpinBox,
+    QStackedWidget,
     QStyleFactory,
+    QTabBar,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -124,6 +127,9 @@ QLabel[count="true"] {
     color: #ffd666;
     font-weight: 700;
 }
+QLabel[warn="true"] {
+    color: #ffb3b3;
+}
 QLabel[dimVal="true"] {
     color: #ffd666;
     font-weight: 700;
@@ -142,6 +148,11 @@ QFrame[dimBox="true"] {
 QFrame[notice="true"] {
     background-color: #252e3c;
     border: 1px solid #3c5472;
+    border-radius: 6px;
+}
+QFrame[error="true"] {
+    background-color: #3a2023;
+    border: 1px solid #ff6b6b;
     border-radius: 6px;
 }
 QLineEdit, QSpinBox, QComboBox {
@@ -205,6 +216,10 @@ QPushButton:checked {
     background-color: #3a321c;
     color: #ffd666;
     border: 1px solid #e3a72b;
+}
+QPushButton[step="true"] {
+    padding-left: 0;
+    padding-right: 0;
 }
 QPushButton[accent="true"] {
     background-color: #d99b1e;
@@ -359,6 +374,9 @@ UI_FONT_DEFAULT = 13
 UI_FONT_MIN = 11
 UI_FONT_MAX = 20
 
+# 背景の濃さのプリセット（%）。右クリックメニューと設定画面で同じものを出す。
+OPACITY_PRESETS = (0, 25, 50, 75, 100)
+
 _STYLED_DIALOGS: list = []
 
 
@@ -402,6 +420,10 @@ def dialog_qss(font_px: int = UI_FONT_DEFAULT) -> str:
     )
 
 
+def opacity_label(pct: int) -> str:
+    return f"{pct}%" + {0: t("opacity_none"), 100: t("opacity_solid")}.get(pct, "")
+
+
 def _status_dot(color: str) -> str:
     """状態の丸（文字の「●」ではなく、角丸の箱で描く）。"""
     return f"background-color: {color}; border-radius: 5px; border: none;"
@@ -437,6 +459,8 @@ def _step_text_size(display: Display, delta: int) -> None:
     for dlg in list(_STYLED_DIALOGS):
         try:
             dlg.setStyleSheet(dialog_qss(new))
+            if hasattr(dlg, "sync_text_size"):
+                dlg.sync_text_size()
             if hasattr(dlg, "fit_width") and dlg.isVisible():
                 dlg.fit_width()
         except RuntimeError:  # 破棄済み
@@ -500,21 +524,116 @@ def _apply_dark_style(dialog: QDialog, display: Display | None = None) -> None:
         _STYLED_DIALOGS.append(dialog)
 
 
+def beside_pos(main: QRect, w: int, h: int, avail: QRect, gap: int = 8) -> QPoint:
+    """main の横の空いている側（右を優先）に w×h の窓を置く左上の位置。
+    どちら側にも入らないときは、広い側の画面の端に寄せて、重なりをなるべく小さくする。"""
+    right = avail.x() + avail.width() - (main.x() + main.width()) - gap
+    left = main.x() - avail.x() - gap
+    if right >= w:
+        x = main.x() + main.width() + gap
+    elif left >= w:
+        x = main.x() - gap - w
+    elif right >= left:
+        x = avail.x() + avail.width() - w
+    else:
+        x = avail.x()
+    y = max(avail.y(), min(main.y(), avail.y() + avail.height() - h))
+    return QPoint(max(avail.x(), x), y)
+
+
+def _set_path_text(edit: QLineEdit, path: str, empty_text: str) -> None:
+    """パスの欄に書く。未設定の説明は文頭から、パスはファイル名のある末尾を見せる。全文は吹き出しで読める。"""
+    text = path or empty_text
+    if edit.text() != text:
+        edit.setText(text)
+    edit.setToolTip(text)
+    edit.setCursorPosition(len(text) if path else 0)
+
+
 def _esc_amp(text: str) -> str:
     """Qt のタブ名・グループ見出しで '&' がショートカット下線にならないようエスケープする。"""
     return text.replace("&", "&&")
 
 
-def _flash_copied(btn: QPushButton, original_text_key: str) -> None:
-    btn.setText(t("btn_copied"))
-    QTimer.singleShot(1400, lambda: btn.setText(t(original_text_key)))
+class _CopyButton(QPushButton):
+    """押すと少しの間「コピーしました!」になるボタン。
+    幅は常に長い方の文に合わせるので、押しても並びが動かない（言語・文字の大きさが変わっても追従する）。"""
+
+    def __init__(self, get_text, key: str = "btn_copy"):
+        super().__init__()
+        self._get_text = get_text
+        self._key = key
+        self._flash = QTimer(self)
+        self._flash.setSingleShot(True)
+        self._flash.setInterval(1400)
+        self._flash.timeout.connect(self.retranslate)
+        self.clicked.connect(self._copy)
+        self.retranslate()
+
+    def _copy(self):
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(self._get_text())
+        self._flash.start()
+        self.retranslate()
+
+    def retranslate(self):
+        self.setText(t("btn_copied" if self._flash.isActive() else self._key))
+        self.updateGeometry()  # 「Copiar」のように文字が同じ言語どうしでも、もう一方の文の幅は違う
+
+    def sizeHint(self):
+        hint = super().sizeHint()
+        fm = self.fontMetrics()
+        widest = max(fm.horizontalAdvance(t(k)) for k in (self._key, "btn_copied"))
+        hint.setWidth(hint.width() + max(0, widest - fm.horizontalAdvance(self.text())))
+        return hint
+
+    def minimumSizeHint(self):
+        return self.sizeHint()
 
 
-def _copy_text(text: str, btn: QPushButton, original_text_key: str = "btn_copy") -> None:
-    cb = QApplication.clipboard()
-    if cb is not None:
-        cb.setText(text)
-    _flash_copied(btn, original_text_key)
+class _FocusTabBar(QTabBar):
+    """キーボードで選んでいる間だけ、金色の枠（選択中）の内側に白い枠を重ねるタブ。
+    スタイルシートの枠だと金色と置き換わってしまうので、上から描く。"""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.keyboard_focus = False
+
+    def _set_keyboard_focus(self, on: bool):
+        if on != self.keyboard_focus:
+            self.keyboard_focus = on
+            self.update()
+
+    def focusInEvent(self, ev):
+        super().focusInEvent(ev)
+        # 画面を開いた直後の自動のフォーカスでは出さない（キーで移ってきたときだけ）
+        if ev.reason() in (Qt.FocusReason.TabFocusReason, Qt.FocusReason.BacktabFocusReason):
+            self._set_keyboard_focus(self.window().isActiveWindow())
+
+    def focusOutEvent(self, ev):
+        super().focusOutEvent(ev)
+        if ev.reason() != Qt.FocusReason.ActiveWindowFocusReason:  # 別の窓から戻ったら、また出す
+            self._set_keyboard_focus(False)
+
+    def keyPressEvent(self, ev):
+        self._set_keyboard_focus(True)
+        super().keyPressEvent(ev)
+
+    def mousePressEvent(self, ev):
+        self._set_keyboard_focus(False)
+        super().mousePressEvent(ev)
+
+    def paintEvent(self, ev):
+        super().paintEvent(ev)
+        if not (self.keyboard_focus and self.hasFocus()):
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(QColor("#ffffff"), 2))
+        # 右の 4px はタブどうしの間（QSS の margin-right）
+        p.drawRoundedRect(self.tabRect(self.currentIndex()).adjusted(4, 4, -8, -4), 3, 3)
+        p.end()
 
 
 class SettingsDialog(QDialog):
@@ -528,6 +647,7 @@ class SettingsDialog(QDialog):
         self._profile_files: list[str] = []
         self._icon_rows: dict[str, tuple[QLabel, QLabel, QLabel, QPushButton, QPushButton]] = {}
         self._first_show = True
+        self._auto_pos: QPoint | None = None  # 自動で置いた位置。ここから動いていれば、ユーザーが決めた位置
         _apply_dark_style(self, display)
         self.setMinimumWidth(520)
         self.setMinimumHeight(460)
@@ -549,27 +669,72 @@ class SettingsDialog(QDialog):
         # 中身の推奨の高さ（アイコン一覧）に引っ張られて縦長に開かないよう、初回だけ大きさを決める
         if self._first_show:
             self._first_show = False
-            self.resize(max(self.minimumSizeHint().width(), 560), 740)
+            screen = self.display.screen()
+            room = screen.availableGeometry().height() - 48 if screen is not None else 740  # 48 = 題名の帯の分
+            self.resize(max(self.minimumSizeHint().width(), 560), max(self.minimumHeight(), min(740, room)))
         super().showEvent(ev)
-        self.fit_width()
+        if not ev.spontaneous():  # 最小化から戻しただけのときは動かさない
+            self.fit_width()
+            self._place_beside()
+
+    def _place_beside(self):
+        """メイン窓（プレビュー）を隠さない位置に置く。ユーザーが動かした後は、その位置のままにする。"""
+        if self._auto_pos is not None and (self.pos() - self._auto_pos).manhattanLength() > 2:
+            return
+        screen = self.display.screen()
+        if screen is None:
+            return
+        main = self.display.frameGeometry()
+        # 開いた直後は自分の枠の大きさがまだ分からないので、メイン窓の枠と同じとみなす
+        w = self.width() + main.width() - self.display.width()
+        h = self.height() + main.height() - self.display.height()
+        self.move(beside_pos(main, w, h, screen.availableGeometry()))
+        self._auto_pos = self.pos()
 
     def fit_width(self):
         """スクロールで包んだタブの中身が横に収まる幅まで、窓を広げる（狭めはしない）。
         長い訳語や大きい文字で横スクロールが出るのを避ける。画面の幅は超えない。"""
         need = 0
+        # まだ開いていないタブは文字の大きさが反映前で、必要な幅が小さく出る。先に反映させる
+        for w in self.tabs.findChildren(QWidget):
+            w.ensurePolished()
+        names = [row[1] for row in self._icon_rows.values()]
+        widest = max(120, *(lbl.sizeHint().width() for lbl in names))
+        for lbl in names:
+            lbl.setMinimumWidth(widest)
+        for w in self.tabs.findChildren(QWidget):
+            w.updateGeometry()  # 覚えている古い幅を捨てる（入れ子の並びは、下で別に捨てる）
+        for lay in self.tabs.findChildren(QLayout):
+            lay.invalidate()
         for i in range(self.tabs.count()):
             area = self.tabs.widget(i)
-            if isinstance(area, QScrollArea) and area.widget() is not None:
-                need = max(need, area.widget().minimumSizeHint().width())
+            page = area.widget() if isinstance(area, QScrollArea) else area  # ステージのタブは包んでいない
+            if page is not None:
+                need = max(need, page.minimumSizeHint().width())
         if not need:
             return
         extra = self.width() - self.tabs.currentWidget().width() + 16  # 枠・余白・縦スクロールの分
-        target = need + extra
+        target = max(need + extra, self.layout().minimumSize().width())  # 後ろは、いちばん下の行の分
         screen = self.screen()
         if screen is not None:
             target = min(target, screen.availableGeometry().width() - 40)
-        if self.width() < target:
+        grow = target - self.width()
+        if grow > 0:
             self.resize(target, self.height())
+            self._keep_side(grow, screen)
+
+    def _keep_side(self, grow: int, screen):
+        """言語や文字の大きさで広がったとき、メイン窓の同じ側に置いたままにする。
+        置き直すと反対側へ飛んで、押していたボタンを見失うことがあるため。ユーザーが動かした窓には触らない。"""
+        if self._auto_pos is None or screen is None or (self.pos() - self._auto_pos).manhattanLength() > 2:
+            return
+        avail = screen.availableGeometry()
+        x = self.x()
+        if x < self.display.x():  # 左側にあるときは、メイン窓と反対の左へ広げる
+            x -= grow
+        x = max(avail.x(), min(x, avail.x() + avail.width() - self.frameGeometry().width()))
+        self.move(x, self.y())
+        self._auto_pos = self.pos()
 
     def _build_ui(self):
         root = QVBoxLayout(self)
@@ -577,6 +742,7 @@ class SettingsDialog(QDialog):
         root.setSpacing(10)
 
         self.tabs = QTabWidget()
+        self.tabs.setTabBar(_FocusTabBar())
         root.addWidget(self.tabs, 1)
 
         # ---- タブ 1: 表示・見た目 ----
@@ -618,15 +784,30 @@ class SettingsDialog(QDialog):
         row_zoom.addWidget(self.spin_zoom)
         row_zoom.addWidget(self.btn_zoom_reset)
         sl.addLayout(row_zoom)
+        row_obs = QHBoxLayout()
         self.lbl_obs_size = QLabel()
         self.lbl_obs_size.setProperty("info", True)
         self.lbl_obs_size.setWordWrap(True)
         self.lbl_obs_size.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        sl.addWidget(self.lbl_obs_size)
+        self.btn_copy_w = _CopyButton(lambda: str(self.display.content_size().width()), "btn_copy_width")
+        self.btn_copy_h = _CopyButton(lambda: str(self.display.content_size().height()), "btn_copy_height")
+        self.btn_copy_w.clicked.connect(lambda: self.display.mark_obs_copied(0))
+        self.btn_copy_h.clicked.connect(lambda: self.display.mark_obs_copied(1))
+        row_obs.addWidget(self.lbl_obs_size, 1)
+        row_obs.addWidget(self.btn_copy_w)
+        row_obs.addWidget(self.btn_copy_h)
+        sl.addLayout(row_obs)
+        # ふだんはヒント、サイズが変わった後は OBS の更新のお願いに入れ替える。
+        # 高さは長い方に合わせたままなので、スライダーを動かした瞬間に下がずれない
         self.lbl_shortcut = QLabel()
         self.lbl_shortcut.setProperty("muted", True)
-        self.lbl_shortcut.setWordWrap(True)
-        sl.addWidget(self.lbl_shortcut)
+        self.lbl_obs_changed = QLabel()
+        self.lbl_obs_changed.setProperty("count", True)
+        self.size_note = QStackedWidget()
+        for lbl in (self.lbl_shortcut, self.lbl_obs_changed):
+            lbl.setWordWrap(True)
+            self.size_note.addWidget(lbl)
+        sl.addWidget(self.size_note)
         dl.addWidget(self.grp_size)
 
         self.slider_zoom.valueChanged.connect(self._on_zoom_slider)
@@ -652,19 +833,14 @@ class SettingsDialog(QDialog):
         row_op.addWidget(self.spin_opacity)
         bl.addLayout(row_op)
         row_op_presets = QHBoxLayout()
-        self.btn_op_0 = QPushButton()
-        self.btn_op_50 = QPushButton()
-        self.btn_op_100 = QPushButton()
         # 今の濃さと同じプリセットは「選択中」の見た目にする（押した結果がボタンのそばでも分かる）
-        self._op_presets = {0: self.btn_op_0, 50: self.btn_op_50, 100: self.btn_op_100}
-        for b in self._op_presets.values():
+        self._op_presets: dict[int, QPushButton] = {}
+        for pct in OPACITY_PRESETS:
+            b = QPushButton()
             b.setCheckable(True)
-        self.btn_op_0.clicked.connect(lambda: self.display.choose_opacity(0))
-        self.btn_op_50.clicked.connect(lambda: self.display.choose_opacity(50))
-        self.btn_op_100.clicked.connect(lambda: self.display.choose_opacity(100))
-        row_op_presets.addWidget(self.btn_op_0)
-        row_op_presets.addWidget(self.btn_op_50)
-        row_op_presets.addWidget(self.btn_op_100)
+            b.clicked.connect(lambda _=False, v=pct: self.display.choose_opacity(v))
+            self._op_presets[pct] = b
+            row_op_presets.addWidget(b)
         row_op_presets.addStretch()
         bl.addLayout(row_op_presets)
         dl.addWidget(self.grp_bg)
@@ -688,12 +864,14 @@ class SettingsDialog(QDialog):
         row_lang.addWidget(self.cmb_lang)
         row_lang.addStretch()
         wl.addLayout(row_lang)
-        self.lbl_text_size_hint = QLabel()
-        self.lbl_text_size_hint.setProperty("muted", True)
-        self.lbl_text_size_hint.setWordWrap(True)
-        wl.addWidget(self.lbl_text_size_hint)
         dl.addWidget(self.grp_win)
         dl.addStretch()
+        # 標準の文字の大きさなら、開いたままの高さでスクロールせずに全部見えるように詰める
+        dl.setContentsMargins(9, 4, 9, 4)
+        dl.setSpacing(8)
+        for lay in (ll, sl, bl, wl):
+            lay.setContentsMargins(9, 4, 9, 4)
+            lay.setSpacing(6)
         self.tabs.addTab(_scroll_page(tab_disp), "")
 
         # ---- タブ 2: アイコン ----
@@ -823,13 +1001,19 @@ class SettingsDialog(QDialog):
         self.btn_reset_auto.clicked.connect(self.display.reset_levels)
         row_stage_btns.addWidget(self.btn_show_all)
         row_stage_btns.addWidget(self.btn_hide_all)
-        self.lbl_stage_count = QLabel()
-        self.lbl_stage_count.setProperty("count", True)
-        row_stage_btns.addSpacing(6)
-        row_stage_btns.addWidget(self.lbl_stage_count)
         row_stage_btns.addStretch()
         row_stage_btns.addWidget(self.btn_reset_auto)
         stl.addLayout(row_stage_btns)
+        # 「元に戻す」は出したり消したりせず、使えないときは薄くする（押した瞬間に並びがずれないように）
+        row_stage_state = QHBoxLayout()
+        self.lbl_stage_count = QLabel()
+        self.lbl_stage_count.setProperty("count", True)
+        self.btn_undo_levels = QPushButton()
+        self.btn_undo_levels.clicked.connect(self.display.undo_levels)
+        row_stage_state.addWidget(self.lbl_stage_count)
+        row_stage_state.addStretch()
+        row_stage_state.addWidget(self.btn_undo_levels)
+        stl.addLayout(row_stage_state)
         self.tabs.addTab(tab_stages, "")
 
         # ---- タブ 3: 詳細・ヘルプ ----
@@ -899,11 +1083,53 @@ class SettingsDialog(QDialog):
         al.addStretch()
         self.tabs.addTab(_scroll_page(tab_adv), "")
 
+        # ---- この画面の文字の大きさ（どのタブからも使える） ----
+        # スクロールの外の左端に、文字の大きさで変わらない幅で並べる。続けて押しても、ポインターの下から逃げない
+        row_text = QHBoxLayout()
+        self.lbl_text_size = QLabel()
+        self.lbl_text_keys = QLabel()
+        self.lbl_text_keys.setProperty("muted", True)
+        self.btn_text_smaller = QPushButton("−")
+        self.btn_text_default = QPushButton()
+        self.btn_text_default.setCheckable(True)  # 標準の大きさのときは「選択中」の見た目
+        self.btn_text_larger = QPushButton("＋")
+        for b, delta in ((self.btn_text_smaller, -1), (self.btn_text_default, 0), (self.btn_text_larger, +1)):
+            b.setProperty("step", True)
+            b.clicked.connect(lambda _=False, d=delta: self._on_text_size(d))
+            row_text.addWidget(b)
+        self.btn_text_smaller.setFixedWidth(40)
+        self.btn_text_larger.setFixedWidth(40)
+        row_text.addSpacing(6)
+        row_text.addWidget(self.lbl_text_size)
+        row_text.addWidget(self.lbl_text_keys)
+        row_text.addStretch()
+        root.addLayout(row_text)
+
+        # ---- 設定を保存できなかったときだけ出る案内（どのタブからも見える） ----
+        self.save_err_frame = QFrame()
+        self.save_err_frame.setProperty("error", True)
+        el = QHBoxLayout(self.save_err_frame)
+        el.setContentsMargins(10, 8, 10, 8)
+        el.setSpacing(10)
+        self.lbl_save_err = QLabel()
+        self.lbl_save_err.setWordWrap(True)
+        self.lbl_save_err.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.btn_save_retry = QPushButton()
+        self.btn_save_retry.clicked.connect(self._retry_save)
+        el.addWidget(self.lbl_save_err, 1)
+        el.addWidget(self.btn_save_retry)
+        self.save_err_frame.setVisible(False)
+        root.addWidget(self.save_err_frame)
+
         # ---- 下部ボタン ----
         bottom = QHBoxLayout()
         self.lbl_version = QLabel()
         self.lbl_version.setProperty("muted", True)
         bottom.addWidget(self.lbl_version)
+        bottom.addSpacing(12)
+        self.lbl_autosave = QLabel()
+        self.lbl_autosave.setProperty("muted", True)
+        bottom.addWidget(self.lbl_autosave)
         bottom.addStretch()
         self.btn_close = QPushButton()
         self.btn_close.clicked.connect(self.close)
@@ -925,13 +1151,20 @@ class SettingsDialog(QDialog):
         self.lbl_shortcut.setText(t("lbl_shortcut_hint"))
         self.grp_bg.setTitle(_esc_amp(t("sec_bg")))
         self.lbl_opacity.setText(t("lbl_opacity"))
-        self.btn_op_0.setText(t("btn_opacity_0"))
-        self.btn_op_50.setText(t("btn_opacity_50"))
-        self.btn_op_100.setText(t("btn_opacity_100"))
+        for pct, btn in self._op_presets.items():
+            btn.setText(opacity_label(pct))
+        self.btn_copy_w.retranslate()
+        self.btn_copy_h.retranslate()
+        self.lbl_obs_changed.setText(t("obs_size_changed"))
         self.grp_win.setTitle(_esc_amp(t("sec_window")))
         self.chk_on_top.setText(t("menu_on_top"))
         self.lbl_lang.setText(t("lbl_language"))
-        self.lbl_text_size_hint.setText(t("lbl_dialog_text_size_hint"))
+        self.lbl_text_size.setText(t("lbl_dialog_text_size"))
+        self.lbl_text_keys.setText(t("dialog_text_size_keys"))
+        self.btn_text_default.setText(t("btn_text_default"))
+        for btn, key in ((self.btn_text_smaller, "tip_text_smaller"), (self.btn_text_larger, "tip_text_larger")):
+            btn.setToolTip(t(key))
+            btn.setAccessibleName(t(key))
         # アイコンタブ
         self.grp_icon_mode.setTitle(_esc_amp(t("sec_icon_mode")))
         for code, rb in self.rb_icon_mode.items():
@@ -952,6 +1185,11 @@ class SettingsDialog(QDialog):
         self.btn_show_all.setText(t("btn_show_all"))
         self.btn_hide_all.setText(t("btn_hide_all"))
         self.btn_reset_auto.setText(t("btn_reset_auto"))
+        self.btn_undo_levels.setText(t("btn_undo_levels"))
+        # 保存失敗の案内。パスは区切りの後で折り返せるように、幅のない空白を入れる
+        self.lbl_save_err.setText(
+            t("save_err_text", path=str(self.display.settings_dir()).replace("\\", "\\\u200b")))
+        self.btn_save_retry.setText(t("btn_retry"))
         # 詳細タブ
         self.lbl_adv_notice.setText(t("adv_notice"))
         self.lbl_adv_game_dir.setText(t("adv_game_dir"))
@@ -966,6 +1204,7 @@ class SettingsDialog(QDialog):
         self.btn_open_app_dir.setText(t("btn_open_folder"))
         from jiggy_display import APP_VERSION
         self.lbl_version.setText(t("lbl_version", ver=APP_VERSION))
+        self.lbl_autosave.setText(t("autosave_note"))
         self.btn_close.setText(t("btn_close"))
         # 言語切替でボタン幅が変わったときに文字が切れないようレイアウトを再計算
         for btn in self.findChildren(QPushButton):
@@ -979,10 +1218,43 @@ class SettingsDialog(QDialog):
         if self.isVisible():
             self.fit_width()
 
+    def sync_save_state(self):
+        self.save_err_frame.setVisible(self.display.save_failed)
+        self.lbl_autosave.setVisible(not self.display.save_failed)  # 失敗の案内と矛盾しないように
+
+    def sync_text_size(self):
+        px = _ui_font_px(self.display)
+        for spin in (self.spin_zoom, self.spin_opacity):  # 大きい文字でも「300%」が欠けないように
+            spin.ensurePolished()
+            spin.setFixedWidth(max(72, spin.fontMetrics().horizontalAdvance("300%") + 30))
+        self.btn_text_default.ensurePolished()
+        font = self.btn_text_default.font()
+        font.setPixelSize(UI_FONT_MAX)
+        self.btn_text_default.setFixedWidth(QFontMetrics(font).horizontalAdvance(self.btn_text_default.text()) + 20)
+        self.btn_text_default.setChecked(px == UI_FONT_DEFAULT)
+        for btn, other, on in ((self.btn_text_smaller, self.btn_text_larger, px > UI_FONT_MIN),
+                               (self.btn_text_larger, self.btn_text_smaller, px < UI_FONT_MAX)):
+            if not on and btn.hasFocus():  # 使えなくなる前に隣へ。放っておくと「閉じる」等へ飛ぶ
+                other.setEnabled(True)
+                other.setFocus()
+            btn.setEnabled(on)
+
+    def _on_text_size(self, delta: int):
+        _step_text_size(self.display, delta)
+        self.sync_text_size()  # 標準のまま「標準」を押したときも、選択中の見た目に戻す
+
+    def _retry_save(self):
+        # また失敗しても案内は同じなので、押したことが分かるように少しの間だけ薄くする
+        self.btn_save_retry.setEnabled(False)
+        QTimer.singleShot(400, self.btn_save_retry, lambda: self.btn_save_retry.setEnabled(True))
+        self.display._save_now()
+
     def sync_from_display(self):
         self._syncing = True
         try:
             self.retranslate()
+            self.sync_save_state()
+            self.sync_text_size()
             mode = self.display.layout_mode()
             self.rb_layout[mode].setChecked(True)
 
@@ -990,7 +1262,10 @@ class SettingsDialog(QDialog):
             self.slider_zoom.setValue(zoom_pct)
             self.spin_zoom.setValue(zoom_pct)
             size = self.display.content_size()
-            self.lbl_obs_size.setText(t("lbl_obs_size", w=size.width(), h=size.height()))
+            # 見出しと数字の間（空白2つ）で改行し、「高さ」と数字が別の行に分かれないようにする
+            self.lbl_obs_size.setText(t("lbl_obs_size", w=size.width(), h=size.height()).replace("  ", "\n"))
+            self.size_note.setCurrentWidget(
+                self.lbl_obs_changed if self.display.obs_size_changed() else self.lbl_shortcut)
 
             op = int(self.display.settings.get("bg_opacity", 0))
             self.slider_opacity.setValue(op)
@@ -1034,6 +1309,13 @@ class SettingsDialog(QDialog):
                     lbl_thumb.clear()
                 custom_path = cmap.get(name, "")
                 btn_reset.setEnabled(bool(custom_path))
+                missing = imode == "custom" and name in self.display.custom_missing
+                if bool(lbl_src.property("warn")) != missing:
+                    lbl_src.setProperty("warn", missing)
+                    lbl_src.setProperty("muted", not missing)
+                    lbl_src.setWordWrap(missing)
+                    lbl_src.style().unpolish(lbl_src)
+                    lbl_src.style().polish(lbl_src)
                 if imode == "builtin":
                     lbl_src.setText(t("icon_src_builtin"))
                     lbl_src.setToolTip("")
@@ -1043,7 +1325,7 @@ class SettingsDialog(QDialog):
                     lbl_src.setToolTip("")
                 else:
                     if custom_path:
-                        lbl_src.setText(Path(custom_path).name)
+                        lbl_src.setText(t("icon_src_missing") if missing else Path(custom_path).name)
                         lbl_src.setToolTip(custom_path)
                     else:
                         lbl_src.setText(t("icon_src_fallback"))
@@ -1056,11 +1338,11 @@ class SettingsDialog(QDialog):
 
             # 詳細タブ
             gd = self.display.settings.get("game_dir") or ""
-            self.edit_game_dir.setText(gd if gd else t("adv_game_dir_auto"))
+            _set_path_text(self.edit_game_dir, gd, t("adv_game_dir_auto"))
             self.btn_game_dir_clear.setEnabled(bool(gd))
 
             sf = self.display.settings.get("save_file") or ""
-            self.edit_save.setText(sf if sf else t("adv_save_none"))
+            _set_path_text(self.edit_save, sf, t("adv_save_none"))
             self.btn_save_clear.setEnabled(bool(sf))
 
             # 予備プロファイル一覧
@@ -1096,6 +1378,7 @@ class SettingsDialog(QDialog):
             cb.setChecked(lv in shown)
         n_shown = sum(1 for lv in order if lv in shown)
         self.lbl_stage_count.setText(t("stages_count", shown=n_shown, total=len(order)))
+        self.btn_undo_levels.setEnabled(self.display.can_undo_levels())
 
     def _on_layout_toggled(self, code: str, checked: bool):
         if not self._syncing and checked:
@@ -1153,8 +1436,8 @@ class ObsGuideDialog(QDialog):
         self.display = display
         _apply_dark_style(self, display)
         self.setMinimumWidth(520)
-        self.setMinimumHeight(490)
-        self.resize(550, 510)
+        self.setMinimumHeight(360)
+        self.resize(560, 510)
         self._build_ui()
         self.sync_from_display()
 
@@ -1162,10 +1445,47 @@ class ObsGuideDialog(QDialog):
         if not _handle_text_size_key(self.display, ev):
             super().keyPressEvent(ev)
 
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        if not ev.spontaneous():
+            self.fit_width()
+
+    def fit_width(self):
+        """中身が収まる幅と高さまで窓を広げる（狭めはしない）。画面に入らない分はスクロールで見る。"""
+        page = self.page_area.widget()
+        self.layout().activate()
+        extra_w = self.width() - self.page_area.viewport().width()
+        extra_h = self.height() - self.page_area.height()
+        target_w = max(self.width(), page.minimumSizeHint().width() + extra_w)
+        screen = self.screen()
+        avail = screen.availableGeometry() if screen is not None else None
+        if avail is not None:
+            target_w = min(target_w, avail.width() - 40)
+        # 縦スクロールバーが出ていない幅で折り返したときの高さ
+        need_h = page.layout().totalHeightForWidth(target_w - (self.width() - self.page_area.width()))
+        target_h = max(self.height(), need_h + extra_h)
+        if avail is not None:
+            target_h = min(target_h, avail.height() - 48)
+        if (target_w, target_h) == (self.width(), self.height()):
+            return
+        self.resize(target_w, target_h)
+        if avail is not None:  # 広がった分で、下や右が画面の外に出ないように
+            g = self.frameGeometry()
+            x = max(avail.x(), min(g.x(), avail.x() + avail.width() - g.width()))
+            y = max(avail.y(), min(g.y(), avail.y() + avail.height() - g.height()))
+            if (x, y) != (g.x(), g.y()):
+                self.move(x, y)
+
     def _build_ui(self):
-        root = QVBoxLayout(self)
-        root.setContentsMargins(14, 14, 14, 14)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(14, 14, 14, 14)
+        outer.setSpacing(10)
+        page = QWidget()
+        root = QVBoxLayout(page)
+        root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(10)
+        self.page_area = _scroll_page(page)
+        outer.addWidget(self.page_area, 1)
 
         # サーバー状態バー
         self.status_frame = QFrame()
@@ -1201,11 +1521,8 @@ class ObsGuideDialog(QDialog):
         row_path = QHBoxLayout()
         self.edit_html = QLineEdit()
         self.edit_html.setReadOnly(True)
-        self.btn_copy_html = QPushButton()
+        self.btn_copy_html = _CopyButton(self.edit_html.text)
         self.btn_open_html = QPushButton()
-        self.btn_copy_html.clicked.connect(
-            lambda: _copy_text(self.edit_html.text(), self.btn_copy_html)
-        )
         self.btn_open_html.clicked.connect(self._open_html_folder)
         row_path.addWidget(self.edit_html, 1)
         row_path.addWidget(self.btn_copy_html)
@@ -1228,10 +1545,8 @@ class ObsGuideDialog(QDialog):
         self.lbl_w_cap.setProperty("muted", True)
         self.lbl_w_val = QLabel()
         self.lbl_w_val.setProperty("dimVal", True)
-        self.btn_copy_w = QPushButton()
-        self.btn_copy_w.clicked.connect(
-            lambda: _copy_text(self.lbl_w_val.text(), self.btn_copy_w)
-        )
+        self.btn_copy_w = _CopyButton(self.lbl_w_val.text)
+        self.btn_copy_w.clicked.connect(lambda: self.display.mark_obs_copied(0))
         wl.addWidget(self.lbl_w_cap)
         wl.addWidget(self.lbl_w_val)
         wl.addStretch()
@@ -1246,10 +1561,8 @@ class ObsGuideDialog(QDialog):
         self.lbl_h_cap.setProperty("muted", True)
         self.lbl_h_val = QLabel()
         self.lbl_h_val.setProperty("dimVal", True)
-        self.btn_copy_h = QPushButton()
-        self.btn_copy_h.clicked.connect(
-            lambda: _copy_text(self.lbl_h_val.text(), self.btn_copy_h)
-        )
+        self.btn_copy_h = _CopyButton(self.lbl_h_val.text)
+        self.btn_copy_h.clicked.connect(lambda: self.display.mark_obs_copied(1))
         hl.addWidget(self.lbl_h_cap)
         hl.addWidget(self.lbl_h_val)
         hl.addStretch()
@@ -1265,23 +1578,25 @@ class ObsGuideDialog(QDialog):
         self.lbl_note.setWordWrap(True)
         root.addWidget(self.lbl_note)
 
-        # 便利アクション
-        row_tools = QHBoxLayout()
+        # 便利アクション（長い訳語でも切れないように縦に並べる）
+        row_tools = QVBoxLayout()
+        row_tools.setSpacing(8)
         self.btn_sample = QPushButton()
         self.btn_sample.setProperty("accent", True)
         self.btn_sample.clicked.connect(lambda: self.display.toggle_sample(not self.display.sample_mode))
         self.btn_browser = QPushButton()
         self.btn_browser.clicked.connect(self._open_in_browser)
-        row_tools.addWidget(self.btn_sample, 1)
+        row_tools.addWidget(self.btn_sample)
         row_tools.addWidget(self.btn_browser)
         root.addLayout(row_tools)
+        root.addStretch()
 
         bottom = QHBoxLayout()
         bottom.addStretch()
         self.btn_close = QPushButton()
         self.btn_close.clicked.connect(self.close)
         bottom.addWidget(self.btn_close)
-        root.addLayout(bottom)
+        outer.addLayout(bottom)
 
     def sync_from_display(self):
         self.setWindowTitle(t("obs_title"))
@@ -1301,7 +1616,7 @@ class ObsGuideDialog(QDialog):
 
         html_path = self.display.overlay_html_path()
         self.edit_html.setText(str(html_path))
-        self.btn_copy_html.setText(t("btn_copy"))
+        self.btn_copy_html.retranslate()
         self.btn_open_html.setText(t("btn_open_html_folder"))
 
         size = self.display.content_size()
@@ -1309,13 +1624,15 @@ class ObsGuideDialog(QDialog):
         self.lbl_h_cap.setText(t("obs_height"))
         self.lbl_w_val.setText(str(size.width()))
         self.lbl_h_val.setText(str(size.height()))
-        self.btn_copy_w.setText(t("btn_copy"))
-        self.btn_copy_h.setText(t("btn_copy"))
+        self.btn_copy_w.retranslate()
+        self.btn_copy_h.retranslate()
 
         self.btn_sample.setText(t("btn_sample_off" if self.display.sample_mode else "btn_sample_on"))
         self.btn_browser.setText(t("btn_open_browser"))
         self.btn_browser.setEnabled(ok)
         self.btn_close.setText(t("btn_close"))
+        if self.isVisible():
+            self.fit_width()
 
     def _open_html_folder(self):
         p: Path = self.display.overlay_html_path()

@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import copy
 import json
 import math
 import sys
@@ -38,7 +39,7 @@ from pj64 import Pj64Reader
 from retroarch import HINT_NETCMD, HINT_NOT_BK, RetroArchReader
 from recomp import RecompReader
 from recomp_data import MAP_FILE_SELECT
-from ui_dialogs import ObsGuideDialog, SettingsDialog
+from ui_dialogs import OPACITY_PRESETS, ObsGuideDialog, SettingsDialog, opacity_label
 
 APP_VERSION = "1.2.3"
 RECOMP_ERROR_HOLD = 1.5  # 秒。検索は1秒に1回なので、その間もエラーを出したままにする（ちらつき防止）
@@ -95,6 +96,14 @@ QPushButton:checked {
 }
 QPushButton:checked:hover {
     background-color: #ebb030;
+}
+QPushButton#saveError {
+    background-color: #4a2427;
+    color: #ffd9d9;
+    border-color: #ff6b6b;
+}
+QPushButton#saveError:hover {
+    background-color: #5e2d31;
 }
 """
 ICON_NAMES = icon_extract.ICON_NAMES
@@ -182,13 +191,28 @@ def load_settings() -> dict:
     return s
 
 
-def save_settings(s: dict) -> None:
+def save_settings(s: dict) -> bool:
+    """保存できたら True。"""
     tmp = SETTINGS_FILE.with_suffix(".tmp")
     try:
         tmp.write_text(json.dumps(s, ensure_ascii=False, indent=1), encoding="utf-8")
         tmp.replace(SETTINGS_FILE)
-    except OSError:  # 書き込めない場所でも、画面は止めない
+    except OSError:  # 書き込めない場所でも、画面は止めない（失敗は操作バーと設定画面で知らせる）
         log_error(traceback.format_exc())
+        return False
+    return True
+
+
+def port_in_use_box(parent: QWidget | None, port: int) -> tuple[QMessageBox, QPushButton]:
+    """ポートが使えないときの確認。（ダイアログ, 「続ける」のボタン）を返す。
+    標準の Yes / No は訳されず、何が起きるかも読み取れないので、ボタンに動作を書く。"""
+    box = QMessageBox(QMessageBox.Icon.Warning, t("dlg_port_in_use_title"),
+                      t("dlg_port_in_use_body", port=port), QMessageBox.StandardButton.NoButton, parent)
+    go = box.addButton(t("btn_continue_window"), QMessageBox.ButtonRole.AcceptRole)
+    quit_btn = box.addButton(t("menu_quit"), QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(quit_btn)
+    box.setEscapeButton(quit_btn)
+    return box, go
 
 
 def load_profile(name: str) -> dict:
@@ -446,6 +470,9 @@ class Display(QWidget):
         self._toolbar_sig: tuple | None = None
         self._save_cache: tuple[str, int, bkdata.GameState] | None = None
         self._settings_dirty = False
+        self.save_failed = False  # 最後の設定保存に失敗したか
+        # ステージの一括変更の前の状態（鍵は改造版。起動中だけ覚える。None は「設定なし＝自動」）
+        self._level_undo: dict[str, list[dict | None]] = {}
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
         self._save_timer.timeout.connect(self._flush_settings)
@@ -463,6 +490,9 @@ class Display(QWidget):
         self.timer.timeout.connect(self.poll)
         self.timer.start(POLL_MS)
         self._resize_to_content()
+        size = self.content_size()
+        # OBS に入っているはずの幅と高さ（起動中だけ覚える）。今の大きさと違えば、設定画面で更新を促す
+        self._obs_ref = [size.width(), size.height()]
         self._update_toolbar()
         QTimer.singleShot(0, self.poll)
 
@@ -492,6 +522,14 @@ class Display(QWidget):
         tb.addWidget(self._status_badge)
         tb.addWidget(self._scale_note)
         tb.addStretch(1)
+
+        # 設定を保存できなかったときだけ出る（右クリックやショートカットで変えたときも気づけるように）
+        self._btn_save_err = QPushButton()
+        self._btn_save_err.setObjectName("saveError")
+        self._btn_save_err.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._btn_save_err.setVisible(False)
+        self._btn_save_err.clicked.connect(self.open_settings)
+        tb.addWidget(self._btn_save_err)
 
         self._btn_obs = QPushButton()
         self._btn_obs.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -580,7 +618,7 @@ class Display(QWidget):
 
         scaled = self._preview_scale < 0.999
         sz = self.content_size() if scaled else None
-        sig = (i18n.current(), self.sample_mode, color, badge, tip, scaled,
+        sig = (i18n.current(), self.sample_mode, color, badge, tip, scaled, self.save_failed,
                (sz.width(), sz.height()) if sz is not None else None)
         if sig == self._toolbar_sig:
             return
@@ -593,6 +631,9 @@ class Display(QWidget):
         self._btn_sample.setChecked(self.sample_mode)
         self._btn_settings.setText(t("tb_settings"))
         self._btn_settings.setToolTip(t("tb_settings_tip"))
+        self._btn_save_err.setText(t("tb_save_err"))
+        self._btn_save_err.setToolTip(t("tb_save_err_tip"))
+        self._btn_save_err.setVisible(self.save_failed)
 
         self._status_dot.setStyleSheet(f"color: {color}; font-size: 11px;")
         self._status_badge.setText(badge)
@@ -609,6 +650,24 @@ class Display(QWidget):
             self._settings_dlg.sync_from_display()
         if self._obs_dlg is not None and self._obs_dlg.isVisible():
             self._obs_dlg.sync_from_display()
+
+    def obs_size_changed(self) -> bool:
+        size = self.content_size()
+        return self._obs_ref != [size.width(), size.height()]
+
+    def mark_obs_copied(self, dim: int):
+        """幅（0）か高さ（1）をコピーした。両方がそろったら、更新を促す文を消す。"""
+        size = self.content_size()
+        self._obs_ref[dim] = (size.width(), size.height())[dim]
+        self._sync_dialogs()
+
+    def _follow_obs_size(self, before: QSize):
+        """ゲームの接続やサンプル表示など、ユーザーが大きさを変えたのではない変化では促さない。
+        すでに促している幅・高さは、そのまま残す。"""
+        after = self.content_size()
+        for i, (old, new) in enumerate(((before.width(), after.width()), (before.height(), after.height()))):
+            if self._obs_ref[i] == old:
+                self._obs_ref[i] = new
 
     def open_settings(self):
         if self._settings_dlg is None:
@@ -627,7 +686,9 @@ class Display(QWidget):
         self._obs_dlg.activateWindow()
 
     def toggle_sample(self, enabled: bool):
+        before = self.content_size()
         self.sample_mode = bool(enabled)
+        self._follow_obs_size(before)
         self._resize_to_content()
         self._update_toolbar()
         self._sync_dialogs()
@@ -654,12 +715,25 @@ class Display(QWidget):
         self._settings_dirty = True
         self._save_timer.start(SAVE_DEBOUNCE_MS)
 
+    def _save_now(self) -> bool:
+        """設定を保存し、成否が変わったら操作バーと設定画面の表示を合わせる。"""
+        failed = not save_settings(self.settings)
+        if failed != self.save_failed:
+            self.save_failed = failed
+            self._update_toolbar()
+            if self._settings_dlg is not None:
+                self._settings_dlg.sync_save_state()
+        return not failed
+
+    def settings_dir(self) -> Path:
+        return SETTINGS_FILE.parent
+
     def _flush_settings(self):
         if self._save_timer.isActive():
             self._save_timer.stop()
         if self._settings_dirty:
             self._settings_dirty = False
-            save_settings(self.settings)
+            self._save_now()
 
     def closeEvent(self, ev):
         if self._save_timer.isActive():
@@ -668,7 +742,7 @@ class Display(QWidget):
         pos = self.pos()
         self.settings["win_x"] = pos.x()
         self.settings["win_y"] = pos.y()
-        save_settings(self.settings)
+        self._save_now()
         if self.server is not None:
             self.server.stop()
         if self._settings_dlg is not None:
@@ -708,28 +782,55 @@ class Display(QWidget):
         (show.add if visible else show.discard)(level)
         (hide.discard if visible else hide.add)(level)
         o["show"], o["hide"] = sorted(show), sorted(hide)
-        save_settings(self.settings)
+        self._save_now()
+        self._resize_to_content()
+        self._sync_dialogs()
+        self.update()
+        self._publish_now()
+
+    def _remember_levels(self):
+        """一括変更の直前の状態を覚える。続けて押しても、1つずつ戻せる。"""
+        key = self.hack_key()
+        self._level_undo.setdefault(key, []).append(copy.deepcopy(self.settings.get("hacks", {}).get(key)))
+
+    def can_undo_levels(self) -> bool:
+        return bool(self._level_undo.get(self.hack_key()))
+
+    def undo_levels(self):
+        """今の改造版の、最後の一括変更（すべて表示・すべて隠す・自動に戻す）の前に戻す。"""
+        key = self.hack_key()
+        if not self._level_undo.get(key):
+            return
+        before = self._level_undo[key].pop()
+        hacks = self.settings.setdefault("hacks", {})
+        if before is None:
+            hacks.pop(key, None)
+        else:
+            hacks[key] = before
+        self._save_now()
         self._resize_to_content()
         self._sync_dialogs()
         self.update()
         self._publish_now()
 
     def set_all_levels(self, visible: bool):
+        self._remember_levels()
         levels = [lv["level"] for lv in self.profile["levels"]]
         o = self.settings.setdefault("hacks", {}).setdefault(self.hack_key(), {"show": [], "hide": []})
         if visible:
             o["show"], o["hide"] = sorted(levels), []
         else:
             o["show"], o["hide"] = [], sorted(levels)
-        save_settings(self.settings)
+        self._save_now()
         self._resize_to_content()
         self._sync_dialogs()
         self.update()
         self._publish_now()
 
     def reset_levels(self):
+        self._remember_levels()
         self.settings.setdefault("hacks", {}).pop(self.hack_key(), None)
-        save_settings(self.settings)
+        self._save_now()
         self._resize_to_content()
         self._sync_dialogs()
         self.update()
@@ -764,6 +865,7 @@ class Display(QWidget):
             self.status = (self.status + t("status_no_browser")).lstrip(" /／")
         after = self._layout_sig()
         if after != before:
+            self._follow_obs_size(before[2])
             self._resize_to_content()
         self._update_toolbar()
         if self.hack_key() != before_key or after != before:
@@ -1396,6 +1498,9 @@ class Display(QWidget):
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, bool(self.settings.get("on_top")))
 
     def contextMenuEvent(self, ev):
+        self._build_context_menu().exec(ev.globalPos())
+
+    def _build_context_menu(self) -> QMenu:
         m = QMenu(self)
         act_set = QAction(t("menu_open_settings"), m)
         act_set.triggered.connect(self.open_settings)
@@ -1429,14 +1534,14 @@ class Display(QWidget):
         ra.triggered.connect(self.reset_levels)
         lm.addAction(ra)
         om = m.addMenu(t("menu_opacity", pct=self.settings["bg_opacity"]))
-        for pct, note in ((0, t("opacity_none")), (25, ""), (50, ""), (75, ""), (100, t("opacity_solid"))):
-            a = QAction(f"{pct}%{note}", om, checkable=True, checked=pct == self.settings["bg_opacity"])
+        for pct in OPACITY_PRESETS:
+            a = QAction(opacity_label(pct), om, checkable=True, checked=pct == self.settings["bg_opacity"])
             a.triggered.connect(lambda _=False, v=pct: self.choose_opacity(v))
             om.addAction(a)
         size = self.content_size()
         zm = m.addMenu(t("menu_zoom", pct=round(self.zoom() * 100), w=size.width(), h=size.height()))
         for pct in (50, 75, 100, 125, 150, 200):
-            a = QAction(f"{pct}%", zm)
+            a = QAction(f"{pct}%", zm, checkable=True, checked=pct == round(self.zoom() * 100))
             a.triggered.connect(lambda _=False, v=pct: self.set_zoom(v / 100))
             zm.addAction(a)
         top = QAction(t("menu_on_top"), m, checkable=True, checked=bool(self.settings.get("on_top")))
@@ -1475,11 +1580,11 @@ class Display(QWidget):
         q = QAction(t("menu_quit"), m)
         q.triggered.connect(self.close)
         m.addAction(q)
-        m.exec(ev.globalPos())
+        return m
 
     def choose_layout(self, mode: str):
         self.settings["layout"] = mode
-        save_settings(self.settings)
+        self._save_now()
         self._resize_to_content()
         self._sync_dialogs()
         self.update()
@@ -1488,7 +1593,7 @@ class Display(QWidget):
     def choose_profile(self, fn: str):
         self.settings["profile"] = fn
         self.profile = load_profile(fn)
-        save_settings(self.settings)
+        self._save_now()
         self._resize_to_content()
         self._sync_dialogs()
         self.update()
@@ -1504,7 +1609,7 @@ class Display(QWidget):
 
     def toggle_on_top(self, checked: bool):
         self.settings["on_top"] = checked
-        save_settings(self.settings)
+        self._save_now()
         self._apply_on_top()
         self.show()
         self._sync_dialogs()
@@ -1515,7 +1620,7 @@ class Display(QWidget):
         fn, _ = QFileDialog.getOpenFileName(self, t("dlg_save_title"), start, "JSON (*.json)")
         if fn:
             self.settings["save_file"] = fn
-            save_settings(self.settings)
+            self._save_now()
             self.poll()
             self._sync_dialogs()
 
@@ -1524,14 +1629,14 @@ class Display(QWidget):
         d = QFileDialog.getExistingDirectory(self, t("dlg_game_dir_title"), str(gd) if gd else "")
         if d:
             self.settings["game_dir"] = d
-            save_settings(self.settings)
+            self._save_now()
             self.hack_watcher = HackWatcher(Path(d))  # ログの読み直しも兼ねる
             self.poll()
             self._sync_dialogs()
 
     def clear_game_dir(self):
         self.settings["game_dir"] = ""
-        save_settings(self.settings)
+        self._save_now()
         self.hack_watcher = HackWatcher(None)
         self.poll()
         self._sync_dialogs()
@@ -1539,14 +1644,14 @@ class Display(QWidget):
     def choose_lang(self, lang: str):
         i18n.set_lang(lang)
         self.settings["lang"] = lang
-        save_settings(self.settings)
+        self._save_now()
         self._update_toolbar()
         self.poll()  # 状態の文字も作り直して、すぐ描き直す
         self._sync_dialogs()
 
     def clear_save(self):
         self.settings["save_file"] = ""
-        save_settings(self.settings)
+        self._save_now()
         self.poll()
         self._sync_dialogs()
 
@@ -1579,9 +1684,12 @@ class Display(QWidget):
         return None
 
     def _build_icons(self) -> dict[str, QPixmap]:
+        cmap = self.custom_icons_map()
+        # 読み込んだ時点で無かった画像（＝独自アイコンで表示中のもの）。設定画面のアイコン一覧に出す
+        self.custom_missing = {n for n, p in cmap.items() if isinstance(p, str) and p.strip() and not Path(p).is_file()}
         return load_icons(
             mode=self.icon_mode(),
-            custom_icons=self.custom_icons_map(),
+            custom_icons=cmap,
             extracted_dir=self.extracted_icon_dir(),
         )
 
@@ -1598,13 +1706,13 @@ class Display(QWidget):
         if mode not in ICON_MODES:
             mode = "builtin"
         self.settings["icon_mode"] = mode
-        save_settings(self.settings)
+        self._save_now()
         self.reload_icons()
 
     def extract_game_icons_from(self, source_path: Path) -> icon_extract.ExtractResult:
         res = icon_extract.extract_icons_to_dir(source_path, self.extracted_icon_dir())
         self.settings["icon_mode"] = "rom"
-        save_settings(self.settings)
+        self._save_now()
         self.reload_icons()
         return res
 
@@ -1647,7 +1755,7 @@ class Display(QWidget):
         else:
             cmap.pop(name, None)
         self.settings["custom_icons"] = cmap
-        save_settings(self.settings)
+        self._save_now()
         self.reload_icons()
 
     def choose_custom_icon(self, name: str, parent: QWidget | None = None) -> bool:
@@ -1685,13 +1793,13 @@ class Display(QWidget):
             return 0
         self.settings["custom_icons"] = cmap
         self.settings["icon_mode"] = "custom"
-        save_settings(self.settings)
+        self._save_now()
         self.reload_icons()
         return found
 
     def clear_custom_icons(self):
         self.settings["custom_icons"] = {}
-        save_settings(self.settings)
+        self._save_now()
         self.reload_icons()
 
 
@@ -1721,14 +1829,9 @@ def main():
             log_error(traceback.format_exc())
             w.server_failed = True
             w._update_toolbar()
-            ans = QMessageBox.warning(
-                w,
-                t("dlg_port_in_use_title"),
-                t("dlg_port_in_use_body", port=DEFAULT_PORT),
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if ans != QMessageBox.StandardButton.Yes:
+            box, go = port_in_use_box(w, DEFAULT_PORT)
+            box.exec()
+            if box.clickedButton() is not go:
                 w.close()
                 sys.exit(0)
     sys.exit(app.exec())

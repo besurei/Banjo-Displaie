@@ -124,12 +124,16 @@ def test_settings_dialog_selection_states_and_text_size(display):
     dlg = display._settings_dlg
 
     # 濃さのプリセットは今の値だけが選択中。同じものを押し直しても外れない
-    dlg.btn_op_50.click()
-    assert dlg.btn_op_50.isChecked() and not dlg.btn_op_0.isChecked()
-    dlg.btn_op_50.click()
-    assert dlg.btn_op_50.isChecked()
+    presets = dlg._op_presets
+    assert list(presets) == [0, 25, 50, 75, 100]
+    presets[50].click()
+    assert [p for p, b in presets.items() if b.isChecked()] == [50]
+    presets[50].click()
+    assert presets[50].isChecked()
+    presets[75].click()
+    assert display.settings["bg_opacity"] == 75
     dlg.slider_opacity.setValue(30)
-    assert not any(b.isChecked() for b in (dlg.btn_op_0, dlg.btn_op_50, dlg.btn_op_100))
+    assert not any(b.isChecked() for b in presets.values())
 
     # 表示中の数
     assert dlg.lbl_stage_count.text() == i18n.t("stages_count", shown=11, total=11)
@@ -254,6 +258,372 @@ def test_all_six_languages_complete_and_os_detection(display):
         display.choose_lang(code)
         assert i18n.current() == code
         assert display._settings_dlg.cmb_lang.currentData() == code
+
+
+def test_bulk_stage_change_can_be_undone_step_by_step(display):
+    display.open_settings()
+    dlg = display._settings_dlg
+    assert not dlg.btn_undo_levels.isEnabled()
+    dlg._stage_checks[3].setChecked(False)
+    custom = display.rows()
+    dlg.btn_hide_all.click()
+    dlg.btn_reset_auto.click()  # 隠したのを直そうとして、続けて「自動」を押した場合
+    assert len(display.rows()) == 11 and dlg.btn_undo_levels.isEnabled()
+    dlg.btn_undo_levels.click()
+    assert display.rows() == []
+    dlg.btn_undo_levels.click()
+    assert display.rows() == custom and not dlg.btn_undo_levels.isEnabled()
+    assert jd.load_settings()["hacks"] == {"": {"show": [], "hide": [3]}}
+
+
+def test_undo_does_not_touch_other_hacks(display, monkeypatch):
+    display.settings["hacks"] = {"a": {"show": [], "hide": [1]}, "b": {"show": [], "hide": [2]}}
+    monkeypatch.setattr(display, "hack_key", lambda: "a")
+    display.set_all_levels(False)
+    monkeypatch.setattr(display, "hack_key", lambda: "b")
+    assert not display.can_undo_levels()
+    display.undo_levels()
+    assert display.settings["hacks"]["b"] == {"show": [], "hide": [2]}
+    monkeypatch.setattr(display, "hack_key", lambda: "a")
+    display.undo_levels()
+    assert display.settings["hacks"] == {"a": {"show": [], "hide": [1]}, "b": {"show": [], "hide": [2]}}
+
+
+def test_save_failure_is_shown_and_retry_recovers(display, tmp_path, monkeypatch):
+    good = jd.SETTINGS_FILE
+    display.show()
+    display.open_settings()
+    dlg = display._settings_dlg
+    monkeypatch.setattr(jd, "SETTINGS_FILE", tmp_path / "missing" / "settings.json")
+    display.choose_layout("tall")
+    assert display.save_failed and display.layout_mode() == "tall"  # 変更そのものは生きている
+    assert dlg.save_err_frame.isVisible() and display._btn_save_err.isVisible()
+    dlg.btn_save_retry.click()
+    assert dlg.save_err_frame.isVisible()
+    monkeypatch.setattr(jd, "SETTINGS_FILE", good)
+    dlg._retry_save()
+    assert not display.save_failed
+    assert not dlg.save_err_frame.isVisible() and not display._btn_save_err.isVisible()
+    assert jd.load_settings()["layout"] == "tall"
+
+
+def test_settings_window_opens_beside_main_window():
+    from ui_dialogs import beside_pos
+
+    avail = QRect(0, 0, 1920, 1040)
+    p = beside_pos(QRect(100, 200, 480, 740), 560, 770, avail)
+    assert (p.x(), p.y()) == (588, 200)  # 右
+    p = beside_pos(QRect(1300, 600, 480, 400), 560, 770, avail)
+    assert (p.x(), p.y()) == (732, 270)  # 左。下は画面に収める
+    p = beside_pos(QRect(300, 0, 1500, 900), 560, 770, avail)
+    assert p.x() == 0  # どちらにも入らなければ、広い側の端
+    p = beside_pos(QRect(2020, 100, 480, 740), 560, 770, QRect(1920, 0, 1920, 1040))
+    assert p.x() == 2508  # 2枚目の画面
+
+
+def test_settings_window_keeps_the_place_the_user_chose(display):
+    display.show()
+    display.open_settings()
+    dlg = display._settings_dlg
+    dlg.move(dlg.x() + 40, dlg.y() + 30)
+    pos = dlg.pos()
+    dlg.close()
+    display.open_settings()
+    assert dlg.pos() == pos
+
+
+def test_texts_fit_in_every_language_and_text_size(display, monkeypatch):
+    from PySide6.QtWidgets import QPushButton
+
+    import ui_dialogs
+
+    class _Screen:  # 試験用の仮想画面は 800px しかなく、窓が広がりきれないため
+        def availableGeometry(self):
+            return QRect(0, 0, 1920, 1040)
+
+    for cls in (ui_dialogs.SettingsDialog, ui_dialogs.ObsGuideDialog):
+        monkeypatch.setattr(cls, "screen", lambda self: _Screen())
+    app = QApplication.instance()
+    for px in (13, 20):
+        display.settings["ui_font_px"] = px
+        for code in i18n.LANGS:
+            for dlg in (display._settings_dlg, display._obs_dlg):
+                if dlg is not None:
+                    dlg.close()
+            display._settings_dlg = display._obs_dlg = None
+            display.choose_lang(code)
+            display.open_settings()
+            display.open_obs_guide()
+            dlg = display._settings_dlg
+            assert dlg.edit_game_dir.cursorPosition() == 0
+            for page in [*range(dlg.tabs.count()), None]:
+                if page is not None:
+                    dlg.tabs.setCurrentIndex(page)
+                app.processEvents()
+                for btn in (dlg if page is not None else display._obs_dlg).findChildren(QPushButton):
+                    if btn.isVisible():
+                        need = btn.sizeHint()
+                        assert btn.width() >= need.width() and btn.height() >= need.height(), (px, code, btn.text())
+
+
+@pytest.fixture
+def big_screen(monkeypatch):
+    """試験用の仮想画面は 800px しかなく、窓が広がりきれないため、1920×1040 とみなす。"""
+    import ui_dialogs
+
+    class _Screen:
+        def availableGeometry(self):
+            return QRect(0, 0, 1920, 1040)
+
+    for cls in (jd.Display, ui_dialogs.SettingsDialog, ui_dialogs.ObsGuideDialog):
+        monkeypatch.setattr(cls, "screen", lambda self: _Screen())
+
+
+def test_obs_size_notice_until_both_numbers_are_copied(display):
+    display.open_settings()
+    display.open_obs_guide()
+    dlg, obs = display._settings_dlg, display._obs_dlg
+
+    def noticed():
+        return dlg.size_note.currentWidget() is dlg.lbl_obs_changed
+
+    clip = QApplication.clipboard()
+    assert not noticed()
+    y = dlg.lbl_opacity.mapTo(dlg, dlg.lbl_opacity.rect().topLeft()).y()
+    display.set_zoom(1.3)
+    QApplication.processEvents()
+    assert noticed()
+    assert dlg.lbl_opacity.mapTo(dlg, dlg.lbl_opacity.rect().topLeft()).y() == y  # 下がずれない
+    display.set_zoom(1.0)
+    assert not noticed()  # 元の大きさに戻せば、促さない
+    display.set_zoom(1.3)
+    dlg.btn_copy_w.click()
+    assert clip.text() == str(display.content_size().width()) and noticed()
+    dlg.btn_copy_h.click()
+    assert clip.text() == str(display.content_size().height()) and not noticed()
+    display.choose_layout("tall")
+    assert noticed()
+    obs.btn_copy_w.click()  # OBS ガイドでコピーしても同じ
+    obs.btn_copy_h.click()
+    assert not noticed()
+    assert "_obs_ref" not in display.settings and "obs_ref" not in display.settings
+
+
+def test_obs_size_notice_ignores_game_connection_but_keeps_pending(display, monkeypatch):
+    monkeypatch.setattr(display, "level_name", lambda level: f"L{level}")
+    display._obs_ref = [display.content_size().width(), display.content_size().height()]
+    live = b.sample_state()
+    live.source = "pj64"
+    before = display.content_size()
+    display.pj64 = _FakeReader(True, live, "Hack")
+    display.poll()
+    assert display.content_size() != before and not display.obs_size_changed()
+    display.toggle_sample(True)
+    assert not display.obs_size_changed()
+    display.toggle_sample(False)
+    display.set_zoom(1.5)
+    display.pj64 = _FakeReader(False, None, "")
+    display.poll()
+    assert display.obs_size_changed()  # まだ写していない変更は、切断しても残る
+
+
+def test_autosave_note_never_contradicts_a_save_failure(display, tmp_path, monkeypatch):
+    display.open_settings()
+    dlg = display._settings_dlg
+    good = jd.SETTINGS_FILE
+    assert dlg.lbl_autosave.isVisible() and dlg.lbl_autosave.text() == i18n.t("autosave_note")
+    monkeypatch.setattr(jd, "SETTINGS_FILE", tmp_path / "missing" / "settings.json")
+    display.choose_layout("tall")
+    assert not dlg.lbl_autosave.isVisible() and dlg.save_err_frame.isVisible()
+    monkeypatch.setattr(jd, "SETTINGS_FILE", good)
+    display._save_now()
+    assert dlg.lbl_autosave.isVisible() and not dlg.save_err_frame.isVisible()
+
+
+def test_missing_custom_image_is_named_in_the_icon_list(display, tmp_path):
+    from PySide6.QtGui import QColor, QImage
+
+    img = QImage(32, 32, QImage.Format.Format_ARGB32)
+    img.fill(QColor("#00ffaa"))
+    png = tmp_path / "note.png"
+    assert img.save(str(png), "PNG")
+    display.set_custom_icon("note", str(png))
+    display.open_settings()
+    src, reset = display._settings_dlg._icon_rows["note"][2], display._settings_dlg._icon_rows["note"][4]
+    assert src.text() == "note.png" and not src.property("warn")
+    png.unlink()
+    display.reload_icons()  # 次の起動と同じ読み直し
+    assert src.text() == i18n.t("icon_src_missing") and src.property("warn")
+    assert src.toolTip() == str(png) and reset.isEnabled()
+    assert display.custom_icons_map() == {"note": str(png)}  # 設定は消さない
+    display.choose_icon_mode("builtin")
+    assert src.text() == i18n.t("icon_src_builtin") and not src.property("warn")
+    display.choose_icon_mode("custom")
+    reset.click()
+    assert src.text() == i18n.t("icon_src_fallback") and not src.property("warn")
+
+
+def test_keyboard_focus_ring_on_tabs(display):
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QFocusEvent
+    from PySide6.QtTest import QTest
+
+    display.open_settings()
+    dlg = display._settings_dlg
+    dlg.activateWindow()
+    QApplication.processEvents()
+    bar = dlg.tabs.tabBar()
+    bar.setFocus()
+    assert bar.hasFocus() and not bar.keyboard_focus  # 開いた直後やクリックでは出さない
+    plain = bar.grab().toImage()
+    QApplication.sendEvent(bar, QFocusEvent(QEvent.Type.FocusIn, Qt.FocusReason.TabFocusReason))
+    ring = bar.grab().toImage()
+    rect = bar.tabRect(0)
+    x, y = rect.center().x(), rect.top() + 4
+    assert ring.pixelColor(x, y).lightness() > 240 > plain.pixelColor(x, y).lightness()
+    edge = [ring.pixelColor(x, yy) for yy in range(rect.top(), rect.top() + 3)]
+    assert edge == [plain.pixelColor(x, yy) for yy in range(rect.top(), rect.top() + 3)]  # 金色の枠は残る
+    QTest.keyClick(bar, Qt.Key.Key_Right)
+    assert dlg.tabs.currentIndex() == 1 and bar.keyboard_focus
+    QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=bar.tabRect(0).center())
+    assert dlg.tabs.currentIndex() == 0 and not bar.keyboard_focus
+
+
+def test_copy_button_width_is_fixed_and_follows_language_and_size(display, big_screen):
+    import ui_dialogs
+
+    display.open_settings()
+    display.open_obs_guide()
+    dlg, obs = display._settings_dlg, display._obs_dlg
+    app = QApplication.instance()
+    seen = set()
+    for px in (13, 20):
+        ui_dialogs._step_text_size(display, px - ui_dialogs._ui_font_px(display))
+        for code in i18n.LANGS:
+            display.choose_lang(code)
+            app.processEvents()
+            for btn in (dlg.btn_copy_w, dlg.btn_copy_h, obs.btn_copy_html, obs.btn_copy_w):
+                btn._flash.stop()
+                btn.retranslate()
+                app.processEvents()
+                width = btn.width()
+                btn.click()
+                app.processEvents()
+                assert btn.text() == i18n.t("btn_copied")
+                assert btn.width() == width, (px, code)
+                display._sync_dialogs()
+                assert btn.text() == i18n.t("btn_copied")  # 表示の更新で、すぐ消えない
+                btn._flash.stop()
+                btn.retranslate()
+            seen.add((px, obs.btn_copy_w.sizeHint().width()))
+    assert len(seen) > 2
+
+
+def test_text_size_buttons_and_limits(display):
+    import ui_dialogs
+
+    display.open_settings()
+    dlg = display._settings_dlg
+    dlg.activateWindow()
+    QApplication.processEvents()
+    small, default, large = dlg.btn_text_smaller, dlg.btn_text_default, dlg.btn_text_larger
+    assert default.isChecked() and small.isEnabled() and large.isEnabled()
+    default.click()
+    assert default.isChecked()  # 標準のまま押しても、選択中の見た目は外れない
+    large.setFocus()
+    for _ in range(20):
+        large.click()
+    assert display.settings["ui_font_px"] == ui_dialogs.UI_FONT_MAX
+    assert not large.isEnabled() and small.isEnabled() and not default.isChecked()
+    assert small.hasFocus()  # 押せなくなっても、フォーカスは隣に残る
+    for _ in range(20):
+        small.click()
+    assert display.settings["ui_font_px"] == ui_dialogs.UI_FONT_MIN
+    assert not small.isEnabled() and large.isEnabled()
+    default.click()
+    assert display.settings["ui_font_px"] == ui_dialogs.UI_FONT_DEFAULT and default.isChecked()
+
+
+def test_text_size_button_stays_under_the_pointer(display, big_screen):
+    from PySide6.QtCore import QPoint
+
+    display.show()
+    display.move(20, 50)
+    display.open_settings()
+    dlg = display._settings_dlg
+    app = QApplication.instance()
+    app.processEvents()
+    btn = dlg.btn_text_larger
+    pointer = btn.mapToGlobal(btn.rect().center())
+    for _ in range(7):
+        assert QRect(btn.mapToGlobal(QPoint(0, 0)), btn.size()).contains(pointer)
+        btn.click()
+        for _ in range(4):
+            app.processEvents()
+
+
+def test_growing_window_stays_on_the_same_side(display, big_screen):
+    display.show()
+    display.move(400, 50)
+    display.open_settings()
+    dlg = display._settings_dlg
+    assert dlg.x() > display.x()
+    dlg.move(1920 - dlg.width(), dlg.y())
+    dlg._auto_pos = dlg.pos()
+    width = dlg.width()
+    for _ in range(7):
+        dlg.btn_text_larger.click()
+    assert dlg.width() > width
+    assert dlg.x() > display.x() and dlg.x() + dlg.width() <= 1920
+
+
+def test_display_tab_needs_no_scroll_at_default_text_size(display, big_screen):
+    for code in i18n.LANGS:
+        display.choose_lang(code)
+        display.open_settings()
+        display.set_zoom(1.2 if display.zoom() == 1.0 else 1.0)
+        QApplication.processEvents()
+        area = display._settings_dlg.tabs.widget(0)
+        assert area.verticalScrollBar().maximum() == 0, code
+        assert area.horizontalScrollBar().maximum() == 0, code
+
+
+def test_context_menu_marks_current_size_and_opacity(display):
+    display.open_settings()
+
+    def sub(title):
+        menu = display._build_context_menu()
+        acts = next(a.menu() for a in menu.actions() if a.menu() and a.text() == title()).actions()
+        return menu, [(a.text(), a.isChecked()) for a in acts]
+
+    def size_title():
+        s = display.content_size()
+        return i18n.t("menu_zoom", pct=round(display.zoom() * 100), w=s.width(), h=s.height())
+
+    display.set_zoom(1.25)
+    menu, items = sub(size_title)
+    assert [text for text, on in items if on] == ["125%"]
+    menu.deleteLater()
+    display.set_zoom(1.1)
+    menu, items = sub(size_title)
+    assert not any(on for _, on in items)
+    menu.deleteLater()
+
+    display.choose_opacity(25)
+    menu, items = sub(lambda: i18n.t("menu_opacity", pct=25))
+    assert [text for text, on in items if on] == ["25%"]
+    assert [text for text, _ in items] == [b.text() for b in display._settings_dlg._op_presets.values()]
+    menu.deleteLater()
+
+
+def test_port_in_use_box_names_the_actions(display):
+    for code in i18n.LANGS:
+        i18n.set_lang(code)
+        box, go = jd.port_in_use_box(display, 47823)
+        assert go.text() == i18n.t("btn_continue_window")
+        assert box.defaultButton() is not go and box.escapeButton() is not go
+        assert box.defaultButton().text() == i18n.t("menu_quit")
+        box.deleteLater()
 
 
 def test_icon_three_modes_and_settings_tab(display, tmp_path):
